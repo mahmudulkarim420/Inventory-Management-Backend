@@ -1,0 +1,19 @@
+// Core Table: Prottekta physical unit-er unique serial, condition & exact cost
+model InventoryItem {
+  id            String           @id @default(uuid())
+  productId     String
+  product       Product          @relation(fields: [productId], references: [id])
+  purchaseId    String
+  purchase      Purchase         @relation(fields: [purchaseId], references: [id])
+  serialNumber  String           @unique // Unique serial or internal code
+  condition     ProductCondition @default(NEW)
+  status        ItemStatus       @default(AVAILABLE)
+  purchasePrice Decimal          @db.Decimal(12, 2) // Actual unit cost for profit calc
+  warrantyDays  Int?             // Optional warranty tracking
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  saleItem SaleItem?
+
+  @@index([productId, status, condition])
+}

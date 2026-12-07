@@ -1,0 +1,23 @@
+enum UserRole {
+  OWNER
+  STAFF
+}
+
+enum ProductCondition {
+  NEW
+  USED
+}
+
+enum ItemStatus {
+  AVAILABLE
+  SOLD
+  DAMAGED
+}
+
+enum PaymentMethod {
+  CASH
+  BKASH
+  NAGAD
+  BANK
+  CARD
+}

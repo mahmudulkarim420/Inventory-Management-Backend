@@ -1,0 +1,12 @@
+model Product {
+  id          String   @id @default(uuid())
+  name        String   // e.g. "Samsung 980 PRO 1TB NVMe SSD"
+  category    String   // e.g. "SSD", "RAM", "Motherboard", "Processor"
+  brand       String?
+  model       String?
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  inventoryItems InventoryItem[]
+}
