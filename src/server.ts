@@ -12,8 +12,8 @@ async function startServer(): Promise<void> {
     await prisma.$queryRaw`SELECT 1`;
     console.log('✅ PostgreSQL database connected successfully via Prisma');
 
-    server.listen(PORT, () => {
-      console.log(`🚀 Server is listening on http://localhost:${PORT}`);
+    server.listen(PORT, '0.0.0.0', () => {
+      console.log(`🚀 Server is listening on http://0.0.0.0:${PORT}`);
       console.log(`📡 Environment: ${config.node_env}`);
     });
   } catch (error) {

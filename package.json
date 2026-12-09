@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
+    "render:build": "pnpm install --frozen-lockfile --prod=false && pnpm prisma:generate && pnpm build",
     "start": "node dist/server.js",
+    "start:prod": "pnpm prisma:migrate:deploy && pnpm start",
     "prisma:generate": "prisma generate",
     "prisma:migrate:dev": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",
@@ -16,6 +18,9 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "devEngines": {
     "packageManager": {
       "name": "pnpm",

@@ -5,9 +5,13 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import { StatusCodes } from 'http-status-codes';
 import router from './routes/index.js';
+import config from './config/index.js';
 import { globalErrorHandler, apiLimiter } from './middlewares/index.js';
 
 const app: Express = express();
+
+// Trust Render's reverse proxy (required for accurate req.ip and express-rate-limit)
+app.set('trust proxy', 1);
 
 // Security headers
 app.use(helmet());
@@ -15,7 +19,7 @@ app.use(helmet());
 // CORS configuration
 app.use(
   cors({
-    origin: true,
+    origin: config.cors_origin,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
@@ -23,7 +27,7 @@ app.use(
 );
 
 // Logging
-app.use(morgan('dev'));
+app.use(morgan(config.node_env === 'production' ? 'combined' : 'dev'));
 
 // Body parsing
 app.use(express.json({ limit: '10mb' }));
