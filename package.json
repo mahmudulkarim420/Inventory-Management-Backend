@@ -5,8 +5,9 @@
   "main": "index.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc",
-    "render:build": "pnpm install --frozen-lockfile --prod=false && pnpm prisma:generate && pnpm build",
+    "build": "prisma generate && tsc",
+    "postinstall": "prisma generate",
+    "render:build": "pnpm install --frozen-lockfile --prod=false && pnpm build",
     "start": "node dist/server.js",
     "start:prod": "pnpm prisma:migrate:deploy && pnpm start",
     "prisma:generate": "prisma generate",
