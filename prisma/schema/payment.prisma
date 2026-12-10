@@ -8,4 +8,7 @@ model CustomerPayment {
   paymentMethod PaymentMethod @default(CASH)
   paymentDate   DateTime      @default(now())
   notes         String?
+
+  @@index([customerId, paymentDate])
+  @@index([saleId])
 }

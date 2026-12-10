@@ -50,7 +50,7 @@ const globalErrorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     statusCode = 400;
     message = 'Malformed JSON in request body';
   } else if (err instanceof Error) {
-    message = err.message;
+    message = config.node_env === 'development' ? err.message : 'Internal Server Error';
   }
 
   res.status(statusCode).json({

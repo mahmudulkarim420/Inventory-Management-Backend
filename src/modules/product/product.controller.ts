@@ -8,8 +8,16 @@ const create = catchAsync(async (req: Request, res: Response) => {
 });
 
 const getAll = catchAsync(async (req: Request, res: Response) => {
-  const result = await ProductService.getAllProducts(req.query as { search?: string; category?: string });
-  sendResponse(res, { statusCode: 200, success: true, message: 'Products retrieved', data: result });
+  const result = await ProductService.getAllProducts(
+    req.query as { search?: string; category?: string; page?: string; limit?: string },
+  );
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Products retrieved',
+    meta: result.meta,
+    data: result.data,
+  });
 });
 
 const getById = catchAsync(async (req: Request, res: Response) => {

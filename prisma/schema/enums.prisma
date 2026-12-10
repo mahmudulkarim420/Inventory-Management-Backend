@@ -21,3 +21,9 @@ enum PaymentMethod {
   BANK
   CARD
 }
+
+enum SaleStatus {
+  PAID
+  PARTIAL
+  UNPAID
+}

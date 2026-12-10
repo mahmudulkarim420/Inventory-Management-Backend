@@ -14,13 +14,20 @@ const create = catchAsync(async (req: Request, res: Response) => {
 
 const getAll = catchAsync(async (req: Request, res: Response) => {
   const result = await ExpenseService.getAllExpenses(
-    req.query as { category?: string; startDate?: string; endDate?: string }
+    req.query as {
+      category?: string;
+      startDate?: string;
+      endDate?: string;
+      page?: string;
+      limit?: string;
+    },
   );
   sendResponse(res, {
     statusCode: 200,
     success: true,
     message: 'Expenses retrieved successfully',
-    data: result,
+    meta: result.meta,
+    data: result.data,
   });
 });
 

@@ -1,5 +1,6 @@
+import { Prisma } from '@prisma/client';
 import prisma from '../../config/prisma.js';
-import { AppError } from '../../utils/index.js';
+import { AppError, buildPaginationMeta, parsePagination, roundMoney } from '../../utils/index.js';
 
 type TCreateExpenseInput = {
   title: string;
@@ -10,11 +11,16 @@ type TCreateExpenseInput = {
 };
 
 const createExpense = async (userId: string, payload: TCreateExpenseInput) => {
+  const amount = roundMoney(payload.amount);
+  if (amount <= 0) {
+    throw new AppError(400, 'Expense amount must be greater than 0');
+  }
+
   return prisma.expense.create({
     data: {
-      title: payload.title,
-      category: payload.category.toUpperCase(),
-      amount: payload.amount,
+      title: payload.title.trim(),
+      category: payload.category.trim().toUpperCase(),
+      amount,
       expenseDate: payload.expenseDate ? new Date(payload.expenseDate) : new Date(),
       notes: payload.notes,
       createdById: userId,
@@ -29,24 +35,36 @@ const getAllExpenses = async (query: {
   category?: string;
   startDate?: string;
   endDate?: string;
+  page?: string;
+  limit?: string;
 }) => {
-  return prisma.expense.findMany({
-    where: {
-      ...(query.category && { category: query.category.toUpperCase() }),
-      ...(query.startDate || query.endDate
-        ? {
-            expenseDate: {
-              ...(query.startDate && { gte: new Date(query.startDate) }),
-              ...(query.endDate && { lte: new Date(query.endDate) }),
-            },
-          }
-        : {}),
-    },
-    include: {
-      createdBy: { select: { id: true, name: true } },
-    },
-    orderBy: { expenseDate: 'desc' },
-  });
+  const { page, limit, skip } = parsePagination(query);
+  const where: Prisma.ExpenseWhereInput = {
+    ...(query.category && { category: query.category.trim().toUpperCase() }),
+    ...(query.startDate || query.endDate
+      ? {
+          expenseDate: {
+            ...(query.startDate && { gte: new Date(query.startDate) }),
+            ...(query.endDate && { lte: new Date(query.endDate) }),
+          },
+        }
+      : {}),
+  };
+
+  const [data, total] = await Promise.all([
+    prisma.expense.findMany({
+      where,
+      skip,
+      take: limit,
+      include: {
+        createdBy: { select: { id: true, name: true } },
+      },
+      orderBy: { expenseDate: 'desc' },
+    }),
+    prisma.expense.count({ where }),
+  ]);
+
+  return { data, meta: buildPaginationMeta(page, limit, total) };
 };
 
 const deleteExpense = async (id: string) => {

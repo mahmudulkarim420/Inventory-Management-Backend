@@ -11,4 +11,7 @@ model Purchase {
   createdAt     DateTime @default(now())
 
   items InventoryItem[]
+
+  @@index([supplierId, purchaseDate])
+  @@index([purchaseDate])
 }

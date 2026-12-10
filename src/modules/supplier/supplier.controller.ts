@@ -8,8 +8,16 @@ const create = catchAsync(async (req: Request, res: Response) => {
 });
 
 const getAll = catchAsync(async (req: Request, res: Response) => {
-  const result = await SupplierService.getAllSuppliers(req.query.search as string | undefined);
-  sendResponse(res, { statusCode: 200, success: true, message: 'Suppliers retrieved', data: result });
+  const result = await SupplierService.getAllSuppliers(
+    req.query as { search?: string; page?: string; limit?: string },
+  );
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Suppliers retrieved',
+    meta: result.meta,
+    data: result.data,
+  });
 });
 
 const getById = catchAsync(async (req: Request, res: Response) => {

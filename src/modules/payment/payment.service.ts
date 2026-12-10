@@ -1,6 +1,12 @@
 import { PaymentMethod, Prisma } from '@prisma/client';
 import prisma from '../../config/prisma.js';
-import { AppError } from '../../utils/index.js';
+import {
+  AppError,
+  buildPaginationMeta,
+  computeSaleStatus,
+  parsePagination,
+  roundMoney,
+} from '../../utils/index.js';
 
 type TCreatePaymentInput = {
   saleId: string;
@@ -11,26 +17,47 @@ type TCreatePaymentInput = {
 };
 
 const recordDuePayment = async (payload: TCreatePaymentInput) => {
+  const amount = roundMoney(payload.amount);
+  if (amount <= 0) {
+    throw new AppError(400, 'Payment amount must be greater than 0');
+  }
+
   return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    const sale = await tx.sale.findUnique({ where: { id: payload.saleId } });
+    // Row-level lock on the target Sale prevents concurrent overpayment races
+    const rows = await tx.$queryRaw<
+      Array<{
+        id: string;
+        customerId: string;
+        totalAmount: Prisma.Decimal;
+        paidAmount: Prisma.Decimal;
+        dueAmount: Prisma.Decimal;
+      }>
+    >`SELECT id, "customerId", "totalAmount", "paidAmount", "dueAmount" FROM "Sale" WHERE id = ${payload.saleId} FOR UPDATE`;
+
+    const sale = rows[0];
     if (!sale) {
       throw new AppError(404, 'Invoice / Sale not found');
     }
 
-    const currentDue = Number(sale.dueAmount);
+    const currentDue = roundMoney(sale.dueAmount);
     if (currentDue <= 0) {
       throw new AppError(400, 'This invoice is already fully paid');
     }
 
-    if (payload.amount > currentDue) {
+    if (amount > currentDue) {
       throw new AppError(400, `Payment amount exceeds remaining due (${currentDue})`);
     }
+
+    const totalAmount = roundMoney(sale.totalAmount);
+    const newPaidAmount = roundMoney(Number(sale.paidAmount) + amount);
+    const newDueAmount = roundMoney(totalAmount - newPaidAmount);
+    const status = computeSaleStatus(totalAmount, newPaidAmount);
 
     const payment = await tx.customerPayment.create({
       data: {
         customerId: sale.customerId,
         saleId: sale.id,
-        amount: payload.amount,
+        amount,
         paymentMethod: payload.paymentMethod || 'CASH',
         paymentDate: payload.paymentDate ? new Date(payload.paymentDate) : new Date(),
         notes: payload.notes,
@@ -44,8 +71,9 @@ const recordDuePayment = async (payload: TCreatePaymentInput) => {
     const updatedSale = await tx.sale.update({
       where: { id: sale.id },
       data: {
-        paidAmount: { increment: payload.amount },
-        dueAmount: { decrement: payload.amount },
+        paidAmount: newPaidAmount,
+        dueAmount: newDueAmount,
+        status,
       },
       select: {
         id: true,
@@ -53,6 +81,7 @@ const recordDuePayment = async (payload: TCreatePaymentInput) => {
         totalAmount: true,
         paidAmount: true,
         dueAmount: true,
+        status: true,
       },
     });
 
@@ -60,18 +89,41 @@ const recordDuePayment = async (payload: TCreatePaymentInput) => {
   });
 };
 
-const getAllPayments = async (query: { customerId?: string; saleId?: string }) => {
-  return prisma.customerPayment.findMany({
-    where: {
-      ...(query.customerId && { customerId: query.customerId }),
-      ...(query.saleId && { saleId: query.saleId }),
-    },
-    include: {
-      customer: { select: { id: true, name: true, phone: true } },
-      sale: { select: { id: true, invoiceNumber: true, totalAmount: true, dueAmount: true } },
-    },
-    orderBy: { paymentDate: 'desc' },
-  });
+const getAllPayments = async (query: {
+  customerId?: string;
+  saleId?: string;
+  page?: string;
+  limit?: string;
+}) => {
+  const { page, limit, skip } = parsePagination(query);
+  const where: Prisma.CustomerPaymentWhereInput = {
+    ...(query.customerId && { customerId: query.customerId }),
+    ...(query.saleId && { saleId: query.saleId }),
+  };
+
+  const [data, total] = await Promise.all([
+    prisma.customerPayment.findMany({
+      where,
+      skip,
+      take: limit,
+      include: {
+        customer: { select: { id: true, name: true, phone: true } },
+        sale: {
+          select: {
+            id: true,
+            invoiceNumber: true,
+            totalAmount: true,
+            dueAmount: true,
+            status: true,
+          },
+        },
+      },
+      orderBy: { paymentDate: 'desc' },
+    }),
+    prisma.customerPayment.count({ where }),
+  ]);
+
+  return { data, meta: buildPaginationMeta(page, limit, total) };
 };
 
 export const PaymentService = { recordDuePayment, getAllPayments };

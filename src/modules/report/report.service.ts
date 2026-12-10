@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma.js';
+import { roundMoney } from '../../utils/index.js';
 
 const getDashboardSummary = async () => {
   const [salesAgg, purchasesAgg, expensesAgg, availableItems] = await Promise.all([
@@ -23,31 +24,35 @@ const getDashboardSummary = async () => {
   const newStockItems = availableItems.filter((i) => i.condition === 'NEW');
   const usedStockItems = availableItems.filter((i) => i.condition === 'USED');
 
-  const newStockValue = newStockItems.reduce((sum, i) => sum + Number(i.purchasePrice), 0);
-  const usedStockValue = usedStockItems.reduce((sum, i) => sum + Number(i.purchasePrice), 0);
+  const newStockValue = roundMoney(
+    newStockItems.reduce((sum, i) => sum + Number(i.purchasePrice), 0),
+  );
+  const usedStockValue = roundMoney(
+    usedStockItems.reduce((sum, i) => sum + Number(i.purchasePrice), 0),
+  );
 
   return {
     sales: {
       totalInvoices: salesAgg._count.id,
-      totalRevenue: Number(salesAgg._sum.totalAmount || 0),
-      totalCollected: Number(salesAgg._sum.paidAmount || 0),
-      totalCustomerDue: Number(salesAgg._sum.dueAmount || 0),
+      totalRevenue: roundMoney(salesAgg._sum.totalAmount || 0),
+      totalCollected: roundMoney(salesAgg._sum.paidAmount || 0),
+      totalCustomerDue: roundMoney(salesAgg._sum.dueAmount || 0),
     },
     purchases: {
       totalPurchases: purchasesAgg._count.id,
-      totalPurchaseCost: Number(purchasesAgg._sum.totalAmount || 0),
+      totalPurchaseCost: roundMoney(purchasesAgg._sum.totalAmount || 0),
     },
     stock: {
       totalAvailableUnits: availableItems.length,
       newUnits: newStockItems.length,
       usedUnits: usedStockItems.length,
-      totalStockValuation: newStockValue + usedStockValue,
+      totalStockValuation: roundMoney(newStockValue + usedStockValue),
       newStockValuation: newStockValue,
       usedStockValuation: usedStockValue,
     },
     expenses: {
       totalExpenseEntries: expensesAgg._count.id,
-      totalExpenses: Number(expensesAgg._sum.amount || 0),
+      totalExpenses: roundMoney(expensesAgg._sum.amount || 0),
     },
   };
 };
@@ -61,58 +66,49 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
         }
       : undefined;
 
-  // Fetch sales in range with item costs & invoice discounts
-  const sales = await prisma.sale.findMany({
-    where: {
-      ...(dateFilter && { saleDate: dateFilter }),
-    },
-    select: {
-      id: true,
-      invoiceNumber: true,
-      subTotal: true,
-      discount: true,
-      totalAmount: true,
-      saleDate: true,
-      items: {
-        select: {
-          unitCost: true,
-          salePrice: true,
+  const [sales, expensesAgg] = await Promise.all([
+    prisma.sale.findMany({
+      where: {
+        ...(dateFilter && { saleDate: dateFilter }),
+      },
+      select: {
+        id: true,
+        subTotal: true,
+        discount: true,
+        totalAmount: true,
+        items: {
+          select: {
+            unitCost: true,
+          },
         },
       },
-    },
-  });
-
-  // Fetch expenses in range
-  const expensesAgg = await prisma.expense.aggregate({
-    where: {
-      ...(dateFilter && { expenseDate: dateFilter }),
-    },
-    _sum: { amount: true },
-  });
+    }),
+    prisma.expense.aggregate({
+      where: {
+        ...(dateFilter && { expenseDate: dateFilter }),
+      },
+      _sum: { amount: true },
+    }),
+  ]);
 
   let totalGrossSales = 0;
   let totalDiscount = 0;
   let netSales = 0;
-  let costOfGoodsSold = 0; // Exact unitCost sum of sold serial units
+  let costOfGoodsSold = 0;
 
   for (const sale of sales) {
-    const saleSubTotal = Number(sale.subTotal);
-    const saleDiscount = Number(sale.discount);
-    const saleNet = Number(sale.totalAmount);
-
-    totalGrossSales += saleSubTotal;
-    totalDiscount += saleDiscount;
-    netSales += saleNet;
+    totalGrossSales = roundMoney(totalGrossSales + Number(sale.subTotal));
+    totalDiscount = roundMoney(totalDiscount + Number(sale.discount));
+    netSales = roundMoney(netSales + Number(sale.totalAmount));
 
     for (const item of sale.items) {
-      costOfGoodsSold += Number(item.unitCost);
+      costOfGoodsSold = roundMoney(costOfGoodsSold + Number(item.unitCost));
     }
   }
 
-  // Gross Profit = Net Sales (after discount) - Actual Purchase Cost of Sold Units
-  const grossProfit = netSales - costOfGoodsSold;
-  const totalExpenses = Number(expensesAgg._sum.amount || 0);
-  const netProfit = grossProfit - totalExpenses;
+  const grossProfit = roundMoney(netSales - costOfGoodsSold);
+  const totalExpenses = roundMoney(expensesAgg._sum.amount || 0);
+  const netProfit = roundMoney(grossProfit - totalExpenses);
 
   return {
     period: {

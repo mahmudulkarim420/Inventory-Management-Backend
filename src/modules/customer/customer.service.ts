@@ -1,35 +1,68 @@
-import prisma from '../../config/prisma.js';
-import { AppError } from '../../utils/index.js';
 import { Prisma } from '@prisma/client';
+import prisma from '../../config/prisma.js';
+import {
+  AppError,
+  buildPaginationMeta,
+  normalizePhone,
+  parsePagination,
+  roundMoney,
+} from '../../utils/index.js';
 
 const createCustomer = async (payload: {
   name: string;
   phone: string;
   email?: string;
   address?: string;
-}) => prisma.customer.create({ data: payload });
+}) => {
+  const phone = normalizePhone(payload.phone);
+  const existing = await prisma.customer.findUnique({ where: { phone }, select: { id: true } });
+  if (existing) {
+    throw new AppError(409, 'A customer with this phone number already exists');
+  }
 
-const getAllCustomers = async (search?: string) => {
-  const customers = await prisma.customer.findMany({
-    where: search
-      ? {
-          OR: [
-            { name: { contains: search, mode: 'insensitive' } },
-            { phone: { contains: search, mode: 'insensitive' } },
-          ],
-        }
-      : undefined,
-    include: {
-      sales: { select: { totalAmount: true, paidAmount: true, dueAmount: true } },
+  return prisma.customer.create({
+    data: {
+      name: payload.name.trim(),
+      phone,
+      email: payload.email?.trim() || undefined,
+      address: payload.address?.trim() || undefined,
     },
-    orderBy: { createdAt: 'desc' },
   });
+};
 
-  return customers.map(({ sales, ...customer }) => {
-    const totalDue = sales.reduce((sum, s) => sum + Number(s.dueAmount), 0);
-    const totalPurchased = sales.reduce((sum, s) => sum + Number(s.totalAmount), 0);
+const getAllCustomers = async (query: { search?: string; page?: string; limit?: string }) => {
+  const { page, limit, skip } = parsePagination(query);
+  const search = query.search?.trim();
+
+  const where: Prisma.CustomerWhereInput = search
+    ? {
+        OR: [
+          { name: { contains: search, mode: 'insensitive' } },
+          { phone: { contains: normalizePhone(search), mode: 'insensitive' } },
+        ],
+      }
+    : {};
+
+  const [customers, total] = await Promise.all([
+    prisma.customer.findMany({
+      where,
+      skip,
+      take: limit,
+      include: {
+        sales: { select: { totalAmount: true, paidAmount: true, dueAmount: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    }),
+    prisma.customer.count({ where }),
+  ]);
+
+  const data = customers.map(({ sales, ...customer }) => {
+    const totalDue = roundMoney(sales.reduce((sum, s) => sum + Number(s.dueAmount), 0));
+    const totalPurchased = roundMoney(sales.reduce((sum, s) => sum + Number(s.totalAmount), 0));
     return { ...customer, totalPurchased, totalDue };
   });
+
+  return { data, meta: buildPaginationMeta(page, limit, total) };
 };
 
 const getCustomerById = async (id: string) => {
@@ -38,21 +71,88 @@ const getCustomerById = async (id: string) => {
     include: {
       sales: {
         orderBy: { saleDate: 'desc' },
-        include: { items: { include: { inventoryItem: { include: { product: true } } } } },
+        select: {
+          id: true,
+          invoiceNumber: true,
+          subTotal: true,
+          discount: true,
+          totalAmount: true,
+          paidAmount: true,
+          dueAmount: true,
+          status: true,
+          saleDate: true,
+          items: {
+            select: {
+              id: true,
+              salePrice: true,
+              inventoryItem: {
+                select: {
+                  id: true,
+                  serialNumber: true,
+                  condition: true,
+                  product: { select: { id: true, name: true, category: true, brand: true } },
+                },
+              },
+            },
+          },
+        },
       },
       payments: { orderBy: { paymentDate: 'desc' } },
     },
   });
   if (!customer) throw new AppError(404, 'Customer not found');
 
-  const totalDue = customer.sales.reduce((sum, s) => sum + Number(s.dueAmount), 0);
+  const totalDue = roundMoney(customer.sales.reduce((sum, s) => sum + Number(s.dueAmount), 0));
   return { ...customer, totalDue };
 };
 
-const updateCustomer = async (id: string, payload: Prisma.CustomerUpdateInput) =>
-  prisma.customer.update({ where: { id }, data: payload });
+const updateCustomer = async (
+  id: string,
+  payload: { name?: string; phone?: string; email?: string; address?: string },
+) => {
+  const existing = await prisma.customer.findUnique({ where: { id }, select: { id: true } });
+  if (!existing) throw new AppError(404, 'Customer not found');
 
-const deleteCustomer = async (id: string) => prisma.customer.delete({ where: { id } });
+  const normalizedPhone = payload.phone !== undefined ? normalizePhone(payload.phone) : undefined;
+  if (normalizedPhone) {
+    const duplicate = await prisma.customer.findFirst({
+      where: { phone: normalizedPhone, id: { not: id } },
+      select: { id: true },
+    });
+    if (duplicate) {
+      throw new AppError(409, 'A customer with this phone number already exists');
+    }
+  }
+
+  return prisma.customer.update({
+    where: { id },
+    data: {
+      ...(payload.name !== undefined && { name: payload.name.trim() }),
+      ...(normalizedPhone !== undefined && { phone: normalizedPhone }),
+      ...(payload.email !== undefined && { email: payload.email.trim() }),
+      ...(payload.address !== undefined && { address: payload.address.trim() }),
+    },
+  });
+};
+
+const deleteCustomer = async (id: string) => {
+  const existing = await prisma.customer.findUnique({ where: { id }, select: { id: true } });
+  if (!existing) throw new AppError(404, 'Customer not found');
+
+  const [saleCount, paymentCount] = await Promise.all([
+    prisma.sale.count({ where: { customerId: id } }),
+    prisma.customerPayment.count({ where: { customerId: id } }),
+  ]);
+
+  if (saleCount > 0 || paymentCount > 0) {
+    throw new AppError(
+      400,
+      `Cannot delete customer: ${saleCount} sale(s) and ${paymentCount} payment(s) are linked to this customer`,
+    );
+  }
+
+  return prisma.customer.delete({ where: { id } });
+};
 
 export const CustomerService = {
   createCustomer,

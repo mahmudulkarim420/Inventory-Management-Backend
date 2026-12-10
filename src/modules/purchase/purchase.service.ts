@@ -1,6 +1,12 @@
+import { Prisma, ProductCondition, UserRole } from '@prisma/client';
 import prisma from '../../config/prisma.js';
-import { AppError } from '../../utils/index.js';
-import { Prisma, ProductCondition } from '@prisma/client';
+import {
+  AppError,
+  buildPaginationMeta,
+  normalizeSerial,
+  parsePagination,
+  roundMoney,
+} from '../../utils/index.js';
 
 type TPurchaseItemInput = {
   productId: string;
@@ -19,38 +25,62 @@ type TCreatePurchaseInput = {
 };
 
 const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => {
-  // 1. Check duplicate serial numbers inside the same request
-  const serials = payload.items.map((item) => item.serialNumber.trim());
-  const uniqueSerials = new Set(serials);
-  if (uniqueSerials.size !== serials.length) {
+  const normalizedItems = payload.items.map((item) => ({
+    ...item,
+    serialNumber: normalizeSerial(item.serialNumber),
+    purchasePrice: roundMoney(item.purchasePrice),
+  }));
+
+  const serials = normalizedItems.map((item) => item.serialNumber);
+  if (new Set(serials).size !== serials.length) {
     throw new AppError(400, 'Duplicate serial numbers found in the purchase list');
   }
 
-  // 2. Verify supplier exists
-  const supplier = await prisma.supplier.findUnique({
-    where: { id: payload.supplierId },
-  });
-  if (!supplier) {
-    throw new AppError(404, 'Supplier not found');
-  }
+  const totalAmount = roundMoney(
+    normalizedItems.reduce((sum, item) => sum + item.purchasePrice, 0),
+  );
 
-  // 3. Calculate total purchase amount
-  const totalAmount = payload.items.reduce((sum, item) => sum + item.purchasePrice, 0);
+  return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const supplier = await tx.supplier.findUnique({
+      where: { id: payload.supplierId },
+      select: { id: true },
+    });
+    if (!supplier) {
+      throw new AppError(404, 'Supplier not found');
+    }
 
-  // 4. Atomic Transaction: Create Purchase + Add all Serial Units to Inventory
-  const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    const purchase = await tx.purchase.create({
+    const uniqueProductIds = [...new Set(normalizedItems.map((i) => i.productId))];
+    const existingProducts = await tx.product.findMany({
+      where: { id: { in: uniqueProductIds } },
+      select: { id: true },
+    });
+    if (existingProducts.length !== uniqueProductIds.length) {
+      throw new AppError(404, 'One or more products in the purchase list were not found');
+    }
+
+    const existingSerials = await tx.inventoryItem.findMany({
+      where: { serialNumber: { in: serials } },
+      select: { serialNumber: true },
+    });
+    if (existingSerials.length > 0) {
+      throw new AppError(
+        409,
+        `Serial number(s) already exist in inventory: ${existingSerials.map((s) => s.serialNumber).join(', ')}`,
+      );
+    }
+
+    return tx.purchase.create({
       data: {
         supplierId: payload.supplierId,
-        invoiceNumber: payload.invoiceNumber,
+        invoiceNumber: payload.invoiceNumber?.trim(),
         totalAmount,
         purchaseDate: payload.purchaseDate ? new Date(payload.purchaseDate) : new Date(),
         notes: payload.notes,
         createdById: userId,
         items: {
-          create: payload.items.map((item) => ({
+          create: normalizedItems.map((item) => ({
             productId: item.productId,
-            serialNumber: item.serialNumber.trim(),
+            serialNumber: item.serialNumber,
             condition: item.condition || 'NEW',
             status: 'AVAILABLE',
             purchasePrice: item.purchasePrice,
@@ -67,43 +97,86 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
         },
       },
     });
-
-    return purchase;
-  });
-
-  return result;
-};
-
-const getAllPurchases = async (query: { supplierId?: string; startDate?: string; endDate?: string }) => {
-  return prisma.purchase.findMany({
-    where: {
-      ...(query.supplierId && { supplierId: query.supplierId }),
-      ...(query.startDate || query.endDate
-        ? {
-            purchaseDate: {
-              ...(query.startDate && { gte: new Date(query.startDate) }),
-              ...(query.endDate && { lte: new Date(query.endDate) }),
-            },
-          }
-        : {}),
-    },
-    include: {
-      supplier: { select: { id: true, name: true, phone: true } },
-      createdBy: { select: { id: true, name: true } },
-      _count: { select: { items: true } },
-    },
-    orderBy: { purchaseDate: 'desc' },
   });
 };
 
-const getPurchaseById = async (id: string) => {
+const getAllPurchases = async (
+  query: {
+    supplierId?: string;
+    startDate?: string;
+    endDate?: string;
+    page?: string;
+    limit?: string;
+  },
+  userRole?: UserRole,
+) => {
+  const isStaff = userRole === 'STAFF';
+  const { page, limit, skip } = parsePagination(query);
+
+  const where: Prisma.PurchaseWhereInput = {
+    ...(query.supplierId && { supplierId: query.supplierId }),
+    ...(query.startDate || query.endDate
+      ? {
+          purchaseDate: {
+            ...(query.startDate && { gte: new Date(query.startDate) }),
+            ...(query.endDate && { lte: new Date(query.endDate) }),
+          },
+        }
+      : {}),
+  };
+
+  const [data, total] = await Promise.all([
+    prisma.purchase.findMany({
+      where,
+      skip,
+      take: limit,
+      select: {
+        id: true,
+        invoiceNumber: true,
+        supplierId: true,
+        ...(!isStaff && { totalAmount: true }),
+        purchaseDate: true,
+        notes: true,
+        createdById: true,
+        createdAt: true,
+        supplier: { select: { id: true, name: true, phone: true } },
+        createdBy: { select: { id: true, name: true } },
+        _count: { select: { items: true } },
+      },
+      orderBy: { purchaseDate: 'desc' },
+    }),
+    prisma.purchase.count({ where }),
+  ]);
+
+  return { data, meta: buildPaginationMeta(page, limit, total) };
+};
+
+const getPurchaseById = async (id: string, userRole?: UserRole) => {
+  const isStaff = userRole === 'STAFF';
+
   const purchase = await prisma.purchase.findUnique({
     where: { id },
-    include: {
+    select: {
+      id: true,
+      invoiceNumber: true,
+      supplierId: true,
+      ...(!isStaff && { totalAmount: true }),
+      purchaseDate: true,
+      notes: true,
+      createdById: true,
+      createdAt: true,
       supplier: true,
       createdBy: { select: { id: true, name: true, role: true } },
       items: {
-        include: {
+        select: {
+          id: true,
+          productId: true,
+          serialNumber: true,
+          condition: true,
+          status: true,
+          ...(!isStaff && { purchasePrice: true }),
+          warrantyDays: true,
+          createdAt: true,
           product: { select: { id: true, name: true, category: true, brand: true } },
         },
       },

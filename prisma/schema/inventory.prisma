@@ -15,5 +15,7 @@ model InventoryItem {
 
   saleItem SaleItem?
 
-  @@index([productId, status, condition])
+  @@index([status, condition])
+  @@index([productId, status])
+  @@index([createdAt])
 }

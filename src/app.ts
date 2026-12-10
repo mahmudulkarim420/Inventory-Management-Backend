@@ -16,22 +16,30 @@ app.set('trust proxy', 1);
 // Security headers
 app.use(helmet());
 
-// CORS configuration
+// CORS configuration (strict whitelist when CORS_ORIGIN is configured)
 app.use(
   cors({
-    origin: config.cors_origin,
+    origin: (origin, callback) => {
+      if (config.cors_origin === true || !origin) {
+        return callback(null, true);
+      }
+      if (Array.isArray(config.cors_origin) && config.cors_origin.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`CORS policy: Origin ${origin} is not allowed`));
+    },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
   }),
 );
 
 // Logging
 app.use(morgan(config.node_env === 'production' ? 'combined' : 'dev'));
 
-// Body parsing
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+// Body parsing (strict 1mb payload limit)
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // Cookie parsing
 app.use(cookieParser());
