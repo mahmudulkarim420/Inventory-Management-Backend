@@ -1,4 +1,4 @@
-import { ItemStatus, Prisma, ProductCondition, UserRole } from '@prisma/client';
+import { ItemStatus, Prisma, ProductCondition } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import {
   AppError,
@@ -7,18 +7,14 @@ import {
   parsePagination,
 } from '../../utils/index.js';
 
-const getInventoryItems = async (
-  query: {
-    productId?: string;
-    condition?: ProductCondition;
-    status?: ItemStatus;
-    search?: string;
-    page?: string;
-    limit?: string;
-  },
-  userRole?: UserRole,
-) => {
-  const isStaff = userRole === 'STAFF';
+const getInventoryItems = async (query: {
+  productId?: string;
+  condition?: ProductCondition;
+  status?: ItemStatus;
+  search?: string;
+  page?: string;
+  limit?: string;
+}) => {
   const { page, limit, skip } = parsePagination(query);
 
   const where: Prisma.InventoryItemWhereInput = {
@@ -45,7 +41,7 @@ const getInventoryItems = async (
         serialNumber: true,
         condition: true,
         status: true,
-        ...(!isStaff && { purchasePrice: true }),
+        purchasePrice: true,
         warrantyDays: true,
         createdAt: true,
         updatedAt: true,
@@ -66,8 +62,7 @@ const getInventoryItems = async (
   return { data, meta: buildPaginationMeta(page, limit, total) };
 };
 
-const getBySerialNumber = async (serialNumber: string, userRole?: UserRole) => {
-  const isStaff = userRole === 'STAFF';
+const getBySerialNumber = async (serialNumber: string) => {
   const normalized = normalizeSerial(serialNumber);
 
   const item = await prisma.inventoryItem.findUnique({
@@ -79,7 +74,7 @@ const getBySerialNumber = async (serialNumber: string, userRole?: UserRole) => {
       serialNumber: true,
       condition: true,
       status: true,
-      ...(!isStaff && { purchasePrice: true }),
+      purchasePrice: true,
       warrantyDays: true,
       createdAt: true,
       updatedAt: true,
@@ -97,7 +92,7 @@ const getBySerialNumber = async (serialNumber: string, userRole?: UserRole) => {
           id: true,
           saleId: true,
           salePrice: true,
-          ...(!isStaff && { unitCost: true }),
+          unitCost: true,
           sale: {
             select: {
               id: true,

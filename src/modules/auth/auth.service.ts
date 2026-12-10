@@ -3,7 +3,6 @@ import jwt from 'jsonwebtoken';
 import prisma from '../../config/prisma.js';
 import config from '../../config/index.js';
 import { AppError } from '../../utils/index.js';
-import { UserRole } from '@prisma/client';
 
 const MAX_ACTIVE_DEVICES = 3;
 
@@ -11,20 +10,15 @@ const registerUser = async (payload: {
   name: string;
   email: string;
   password: string;
-  role?: UserRole;
 }) => {
   const hashedPassword = await bcrypt.hash(payload.password, config.bcrypt_salt_rounds);
-
-  // First user in the system automatically becomes OWNER
-  const userCount = await prisma.user.count();
-  const assignedRole: UserRole = userCount === 0 ? 'OWNER' : payload.role || 'STAFF';
 
   const user = await prisma.user.create({
     data: {
       name: payload.name,
       email: payload.email,
       password: hashedPassword,
-      role: assignedRole,
+      role: 'OWNER',
     },
     select: { id: true, name: true, email: true, role: true, createdAt: true },
   });

@@ -5,8 +5,8 @@ import { SaleController } from './sale.controller.js';
 
 const router = Router();
 
-router.post('/', auth('OWNER', 'STAFF'), idempotencyGuard(), validateRequest(createSaleSchema), SaleController.create);
-router.get('/', auth('OWNER', 'STAFF'), SaleController.getAll);
-router.get('/:id', auth('OWNER', 'STAFF'), SaleController.getById);
+router.post('/', auth('OWNER'), idempotencyGuard(), validateRequest(createSaleSchema), SaleController.create);
+router.get('/', auth('OWNER'), SaleController.getAll);
+router.get('/:id', auth('OWNER'), SaleController.getById);
 
 export const SaleRoutes = router;

@@ -59,11 +59,9 @@ async function runE2EAudit() {
 
   const ts = Date.now();
   const ownerEmail = `qa_owner_${ts}@teststore.com`;
-  const staffEmail = `qa_staff_${ts}@teststore.com`;
   const testPassword = 'Password123!';
 
   let ownerToken = '';
-  let staffToken = '';
   let createdProductId = '';
   let createdSupplierId = '';
   let createdCustomerId = '';
@@ -88,23 +86,17 @@ async function runE2EAudit() {
   }
 
   // ----------------------------------------------------
-  // TEST 2: User Registration & Login (OWNER & STAFF)
+  // TEST 2: User Registration & Login (OWNER)
   // ----------------------------------------------------
   console.log(`\n${colors.bold}--- [TEST 2] Auth, JWT Cookies & Session Management ---${colors.reset}`);
   {
     // Register OWNER
     const regOwner = await api('/api/v1/auth/register', {
       method: 'POST',
-      body: { name: 'Audit Owner', email: ownerEmail, password: testPassword, role: 'OWNER' },
+      body: { name: 'Audit Owner', email: ownerEmail, password: testPassword },
     });
     assert(regOwner.status === 201 && regOwner.data.success, 'Register OWNER returns 201', JSON.stringify(regOwner.data));
-
-    // Register STAFF
-    const regStaff = await api('/api/v1/auth/register', {
-      method: 'POST',
-      body: { name: 'Audit Staff', email: staffEmail, password: testPassword, role: 'STAFF' },
-    });
-    assert(regStaff.status === 201 && regStaff.data.success, 'Register STAFF returns 201', JSON.stringify(regStaff.data));
+    assert(regOwner.data.data.role === 'OWNER', 'Registered user assigned OWNER role');
 
     // Login OWNER
     const loginOwner = await api('/api/v1/auth/login', {
@@ -115,33 +107,15 @@ async function runE2EAudit() {
     assert(loginOwner.setCookie && loginOwner.setCookie.includes('accessToken'), 'Login sets httpOnly accessToken cookie');
     assert(loginOwner.setCookie && loginOwner.setCookie.includes('refreshToken'), 'Login sets httpOnly refreshToken cookie');
     ownerToken = loginOwner.data.data.accessToken;
-
-    // Login STAFF
-    const loginStaff = await api('/api/v1/auth/login', {
-      method: 'POST',
-      body: { email: staffEmail, password: testPassword },
-    });
-    assert(loginStaff.status === 200 && loginStaff.data.data.accessToken, 'Login STAFF returns 200 & JWT', JSON.stringify(loginStaff.data));
-    staffToken = loginStaff.data.data.accessToken;
   }
 
   // ----------------------------------------------------
-  // TEST 3: RBAC (Role-Based Access Control)
+  // TEST 3: Auth Guard Enforcement
   // ----------------------------------------------------
-  console.log(`\n${colors.bold}--- [TEST 3] RBAC Enforcement on Protected Routes ---${colors.reset}`);
+  console.log(`\n${colors.bold}--- [TEST 3] Auth Guard Enforcement on Protected Routes ---${colors.reset}`);
   {
-    const staffDash = await api('/api/v1/reports/dashboard', { token: staffToken });
-    assert(staffDash.status === 403, 'STAFF blocked from GET /api/v1/reports/dashboard (403 Forbidden)', `Got status ${staffDash.status}`);
-
-    const staffPL = await api('/api/v1/reports/profit-loss', { token: staffToken });
-    assert(staffPL.status === 403, 'STAFF blocked from GET /api/v1/reports/profit-loss (403 Forbidden)', `Got status ${staffPL.status}`);
-
-    // STAFF attempting DELETE product
-    const staffDelete = await api('/api/v1/products/00000000-0000-0000-0000-000000000000', {
-      method: 'DELETE',
-      token: staffToken,
-    });
-    assert(staffDelete.status === 403, 'STAFF blocked from DELETE /api/v1/products/:id (403 Forbidden)', `Got status ${staffDelete.status}`);
+    const unauthDash = await api('/api/v1/reports/dashboard');
+    assert(unauthDash.status === 401, 'Unauthenticated request blocked from GET /api/v1/reports/dashboard (401 Unauthorized)', `Got status ${unauthDash.status}`);
 
     // OWNER can access reports dashboard
     const ownerDash = await api('/api/v1/reports/dashboard', { token: ownerToken });
@@ -407,19 +381,19 @@ async function runE2EAudit() {
   // ----------------------------------------------------
   console.log(`\n${colors.bold}--- [TEST 9] Session Invalidation & Logout Security Audit ---${colors.reset}`);
   {
-    // Get active sessions for STAFF
-    const sessRes = await api('/api/v1/auth/sessions', { token: staffToken });
+    // Get active sessions for OWNER
+    const sessRes = await api('/api/v1/auth/sessions', { token: ownerToken });
     assert(sessRes.status === 200 && Array.isArray(sessRes.data.data), 'GET /api/v1/auth/sessions returns active device list');
 
-    // Call logout for STAFF
+    // Call logout for OWNER
     const logoutRes = await api('/api/v1/auth/logout', {
       method: 'POST',
-      token: staffToken,
+      token: ownerToken,
     });
     assert(logoutRes.status === 200 && logoutRes.data.success, 'POST /api/v1/auth/logout successfully revokes active session');
 
-    // Attempting to use the revoked staff token should fail with 401
-    const postLogoutAccess = await api('/api/v1/auth/me', { token: staffToken });
+    // Attempting to use the revoked token should fail with 401
+    const postLogoutAccess = await api('/api/v1/auth/me', { token: ownerToken });
     assert(postLogoutAccess.status === 401, 'Revoked token rejected with 401 Unauthorized', postLogoutAccess.data.message);
   }
 

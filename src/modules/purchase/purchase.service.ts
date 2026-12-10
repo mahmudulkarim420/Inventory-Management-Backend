@@ -1,4 +1,4 @@
-import { Prisma, ProductCondition, UserRole } from '@prisma/client';
+import { Prisma, ProductCondition } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import {
   AppError,
@@ -100,17 +100,13 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
   });
 };
 
-const getAllPurchases = async (
-  query: {
-    supplierId?: string;
-    startDate?: string;
-    endDate?: string;
-    page?: string;
-    limit?: string;
-  },
-  userRole?: UserRole,
-) => {
-  const isStaff = userRole === 'STAFF';
+const getAllPurchases = async (query: {
+  supplierId?: string;
+  startDate?: string;
+  endDate?: string;
+  page?: string;
+  limit?: string;
+}) => {
   const { page, limit, skip } = parsePagination(query);
 
   const where: Prisma.PurchaseWhereInput = {
@@ -134,7 +130,7 @@ const getAllPurchases = async (
         id: true,
         invoiceNumber: true,
         supplierId: true,
-        ...(!isStaff && { totalAmount: true }),
+        totalAmount: true,
         purchaseDate: true,
         notes: true,
         createdById: true,
@@ -151,16 +147,14 @@ const getAllPurchases = async (
   return { data, meta: buildPaginationMeta(page, limit, total) };
 };
 
-const getPurchaseById = async (id: string, userRole?: UserRole) => {
-  const isStaff = userRole === 'STAFF';
-
+const getPurchaseById = async (id: string) => {
   const purchase = await prisma.purchase.findUnique({
     where: { id },
     select: {
       id: true,
       invoiceNumber: true,
       supplierId: true,
-      ...(!isStaff && { totalAmount: true }),
+      totalAmount: true,
       purchaseDate: true,
       notes: true,
       createdById: true,
@@ -174,7 +168,7 @@ const getPurchaseById = async (id: string, userRole?: UserRole) => {
           serialNumber: true,
           condition: true,
           status: true,
-          ...(!isStaff && { purchasePrice: true }),
+          purchasePrice: true,
           warrantyDays: true,
           createdAt: true,
           product: { select: { id: true, name: true, category: true, brand: true } },

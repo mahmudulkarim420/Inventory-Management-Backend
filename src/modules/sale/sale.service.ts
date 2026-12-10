@@ -1,4 +1,4 @@
-import { PaymentMethod, Prisma, UserRole } from '@prisma/client';
+import { PaymentMethod, Prisma } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import {
   AppError,
@@ -176,17 +176,14 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
   return sale;
 };
 
-const getAllSales = async (
-  query: {
-    customerId?: string;
-    dueOnly?: string;
-    startDate?: string;
-    endDate?: string;
-    page?: string;
-    limit?: string;
-  },
-  _userRole?: UserRole,
-) => {
+const getAllSales = async (query: {
+  customerId?: string;
+  dueOnly?: string;
+  startDate?: string;
+  endDate?: string;
+  page?: string;
+  limit?: string;
+}) => {
   const { page, limit, skip } = parsePagination(query);
   const where: Prisma.SaleWhereInput = {
     ...(query.customerId && { customerId: query.customerId }),
@@ -231,9 +228,7 @@ const getAllSales = async (
   return { data, meta: buildPaginationMeta(page, limit, total) };
 };
 
-const getSaleById = async (id: string, userRole?: UserRole) => {
-  const isStaff = userRole === 'STAFF';
-
+const getSaleById = async (id: string) => {
   const sale = await prisma.sale.findUnique({
     where: { id },
     include: {
@@ -245,7 +240,7 @@ const getSaleById = async (id: string, userRole?: UserRole) => {
           saleId: true,
           inventoryItemId: true,
           salePrice: true,
-          ...(!isStaff && { unitCost: true }),
+          unitCost: true,
           inventoryItem: {
             select: {
               id: true,
@@ -253,7 +248,7 @@ const getSaleById = async (id: string, userRole?: UserRole) => {
               condition: true,
               status: true,
               warrantyDays: true,
-              ...(!isStaff && { purchasePrice: true }),
+              purchasePrice: true,
               product: {
                 select: { id: true, name: true, category: true, brand: true, model: true },
               },

@@ -5,8 +5,8 @@ import { PurchaseController } from './purchase.controller.js';
 
 const router = Router();
 
-router.post('/', auth('OWNER', 'STAFF'), idempotencyGuard(), validateRequest(createPurchaseSchema), PurchaseController.create);
-router.get('/', auth('OWNER', 'STAFF'), PurchaseController.getAll);
-router.get('/:id', auth('OWNER', 'STAFF'), PurchaseController.getById);
+router.post('/', auth('OWNER'), idempotencyGuard(), validateRequest(createPurchaseSchema), PurchaseController.create);
+router.get('/', auth('OWNER'), PurchaseController.getAll);
+router.get('/:id', auth('OWNER'), PurchaseController.getById);
 
 export const PurchaseRoutes = router;

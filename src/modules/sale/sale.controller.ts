@@ -22,7 +22,6 @@ const getAll = catchAsync(async (req: Request, res: Response) => {
       page?: string;
       limit?: string;
     },
-    req.user?.role,
   );
   sendResponse(res, {
     statusCode: 200,
@@ -35,7 +34,7 @@ const getAll = catchAsync(async (req: Request, res: Response) => {
 
 const getById = catchAsync(async (req: Request, res: Response) => {
   const id = req.params.id as string;
-  const result = await SaleService.getSaleById(id, req.user?.role);
+  const result = await SaleService.getSaleById(id);
   sendResponse(res, {
     statusCode: 200,
     success: true,
