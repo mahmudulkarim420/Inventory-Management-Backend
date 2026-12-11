@@ -18,4 +18,5 @@ model InventoryItem {
   @@index([status, condition])
   @@index([productId, status])
   @@index([createdAt])
+  @@index([serialNumber(ops: raw("gin_trgm_ops"))], type: Gin)
 }

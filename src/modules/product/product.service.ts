@@ -61,26 +61,47 @@ const getAllProducts = async (query: {
       where,
       skip,
       take: limit,
-      include: {
-        inventoryItems: {
-          where: { status: 'AVAILABLE' },
-          select: { condition: true },
-        },
+      select: {
+        id: true,
+        name: true,
+        category: true,
+        brand: true,
+        model: true,
+        createdAt: true,
       },
       orderBy: { createdAt: 'desc' },
     }),
     prisma.product.count({ where }),
   ]);
 
-  const data = products.map(({ inventoryItems, ...product }) => {
-    const newStock = inventoryItems.filter((i) => i.condition === 'NEW').length;
-    const usedStock = inventoryItems.filter((i) => i.condition === 'USED').length;
+  const productIds = products.map((p) => p.id);
+  const stockGroups = productIds.length
+    ? await prisma.inventoryItem.groupBy({
+        by: ['productId', 'condition'],
+        where: {
+          productId: { in: productIds },
+          status: 'AVAILABLE',
+        },
+        _count: { _all: true },
+      })
+    : [];
+
+  const stockMap = new Map<string, { new: number; used: number }>();
+  for (const row of stockGroups) {
+    const entry = stockMap.get(row.productId) ?? { new: 0, used: 0 };
+    if (row.condition === 'NEW') entry.new = row._count._all;
+    else if (row.condition === 'USED') entry.used = row._count._all;
+    stockMap.set(row.productId, entry);
+  }
+
+  const data = products.map((product) => {
+    const counts = stockMap.get(product.id) ?? { new: 0, used: 0 };
     return {
       ...product,
       stock: {
-        totalAvailable: newStock + usedStock,
-        new: newStock,
-        used: usedStock,
+        totalAvailable: counts.new + counts.used,
+        new: counts.new,
+        used: counts.used,
       },
     };
   });

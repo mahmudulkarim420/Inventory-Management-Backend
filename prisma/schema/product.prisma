@@ -9,4 +9,6 @@ model Product {
   updatedAt   DateTime @updatedAt
 
   inventoryItems InventoryItem[]
+
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin)
 }

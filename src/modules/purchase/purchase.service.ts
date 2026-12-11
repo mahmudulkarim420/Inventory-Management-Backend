@@ -40,64 +40,79 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
     normalizedItems.reduce((sum, item) => sum + item.purchasePrice, 0),
   );
 
-  return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    const supplier = await tx.supplier.findUnique({
-      where: { id: payload.supplierId },
-      select: { id: true },
-    });
-    if (!supplier) {
-      throw new AppError(404, 'Supplier not found');
-    }
+  return prisma.$transaction(
+    async (tx: Prisma.TransactionClient) => {
+      const uniqueProductIds = [...new Set(normalizedItems.map((i) => i.productId))];
 
-    const uniqueProductIds = [...new Set(normalizedItems.map((i) => i.productId))];
-    const existingProducts = await tx.product.findMany({
-      where: { id: { in: uniqueProductIds } },
-      select: { id: true },
-    });
-    if (existingProducts.length !== uniqueProductIds.length) {
-      throw new AppError(404, 'One or more products in the purchase list were not found');
-    }
+      const [supplier, existingProducts, existingSerials] = await Promise.all([
+        tx.supplier.findUnique({
+          where: { id: payload.supplierId },
+          select: { id: true, name: true, phone: true },
+        }),
+        tx.product.findMany({
+          where: { id: { in: uniqueProductIds } },
+          select: { id: true },
+        }),
+        tx.inventoryItem.findMany({
+          where: { serialNumber: { in: serials } },
+          select: { serialNumber: true },
+        }),
+      ]);
 
-    const existingSerials = await tx.inventoryItem.findMany({
-      where: { serialNumber: { in: serials } },
-      select: { serialNumber: true },
-    });
-    if (existingSerials.length > 0) {
-      throw new AppError(
-        409,
-        `Serial number(s) already exist in inventory: ${existingSerials.map((s) => s.serialNumber).join(', ')}`,
-      );
-    }
+      if (!supplier) {
+        throw new AppError(404, 'Supplier not found');
+      }
+      if (existingProducts.length !== uniqueProductIds.length) {
+        throw new AppError(404, 'One or more products in the purchase list were not found');
+      }
+      if (existingSerials.length > 0) {
+        throw new AppError(
+          409,
+          `Serial number(s) already exist in inventory: ${existingSerials.map((s) => s.serialNumber).join(', ')}`,
+        );
+      }
 
-    return tx.purchase.create({
-      data: {
-        supplierId: payload.supplierId,
-        invoiceNumber: payload.invoiceNumber?.trim(),
-        totalAmount,
-        purchaseDate: payload.purchaseDate ? new Date(payload.purchaseDate) : new Date(),
-        notes: payload.notes,
-        createdById: userId,
-        items: {
-          create: normalizedItems.map((item) => ({
-            productId: item.productId,
-            serialNumber: item.serialNumber,
-            condition: item.condition || 'NEW',
-            status: 'AVAILABLE',
-            purchasePrice: item.purchasePrice,
-            warrantyDays: item.warrantyDays,
-          })),
+      const purchase = await tx.purchase.create({
+        data: {
+          supplierId: payload.supplierId,
+          invoiceNumber: payload.invoiceNumber?.trim(),
+          totalAmount,
+          purchaseDate: payload.purchaseDate ? new Date(payload.purchaseDate) : new Date(),
+          notes: payload.notes,
+          createdById: userId,
         },
-      },
-      include: {
-        supplier: { select: { id: true, name: true, phone: true } },
-        items: {
-          include: {
-            product: { select: { id: true, name: true, category: true } },
-          },
+        select: {
+          id: true,
+          invoiceNumber: true,
+          supplierId: true,
+          totalAmount: true,
+          purchaseDate: true,
+          notes: true,
+          createdById: true,
+          createdAt: true,
         },
-      },
-    });
-  });
+      });
+
+      const createdItems = await tx.inventoryItem.createMany({
+        data: normalizedItems.map((item) => ({
+          purchaseId: purchase.id,
+          productId: item.productId,
+          serialNumber: item.serialNumber,
+          condition: item.condition || 'NEW',
+          status: 'AVAILABLE',
+          purchasePrice: item.purchasePrice,
+          warrantyDays: item.warrantyDays,
+        })),
+      });
+
+      return {
+        ...purchase,
+        supplier,
+        itemsCount: createdItems.count,
+      };
+    },
+    { maxWait: 10000, timeout: 20000 },
+  );
 };
 
 const getAllPurchases = async (query: {
@@ -132,8 +147,6 @@ const getAllPurchases = async (query: {
         supplierId: true,
         totalAmount: true,
         purchaseDate: true,
-        notes: true,
-        createdById: true,
         createdAt: true,
         supplier: { select: { id: true, name: true, phone: true } },
         createdBy: { select: { id: true, name: true } },

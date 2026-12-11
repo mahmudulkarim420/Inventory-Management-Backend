@@ -37,14 +37,12 @@ const getInventoryItems = async (query: {
       select: {
         id: true,
         productId: true,
-        purchaseId: true,
         serialNumber: true,
         condition: true,
         status: true,
         purchasePrice: true,
         warrantyDays: true,
         createdAt: true,
-        updatedAt: true,
         product: { select: { id: true, name: true, category: true, brand: true } },
         purchase: {
           select: {

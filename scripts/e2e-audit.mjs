@@ -129,7 +129,7 @@ async function runE2EAudit() {
   {
     const prodRes = await api('/api/v1/products', {
       method: 'POST',
-      token: staffToken,
+      token: ownerToken,
       body: {
         name: `Corsair Vengeance DDR5 32GB 6000MHz ${ts}`,
         category: 'RAM',
@@ -143,7 +143,7 @@ async function runE2EAudit() {
 
     const suppRes = await api('/api/v1/suppliers', {
       method: 'POST',
-      token: staffToken,
+      token: ownerToken,
       body: {
         name: `Star Tech Distribution ${ts}`,
         phone: `+88017${String(ts).slice(-8)}`,
@@ -156,7 +156,7 @@ async function runE2EAudit() {
 
     const custRes = await api('/api/v1/customers', {
       method: 'POST',
-      token: staffToken,
+      token: ownerToken,
       body: {
         name: `Prem Gaming Cafe ${ts}`,
         phone: `+88018${String(ts).slice(-8)}`,
@@ -175,7 +175,7 @@ async function runE2EAudit() {
   {
     const purchaseRes = await api('/api/v1/purchases', {
       method: 'POST',
-      token: staffToken,
+      token: ownerToken,
       body: {
         supplierId: createdSupplierId,
         invoiceNumber: `SUP-INV-${ts}`,
@@ -203,22 +203,22 @@ async function runE2EAudit() {
     assert(Number(totalPurchaseCost) === 20000, `Total purchase cost equals sum of units: expected 20000, got ${totalPurchaseCost}`);
 
     // Verify Inventory Filtering: condition=NEW
-    const invNew = await api(`/api/v1/inventory?condition=NEW&productId=${createdProductId}`, { token: staffToken });
+    const invNew = await api(`/api/v1/inventory?condition=NEW&productId=${createdProductId}`, { token: ownerToken });
     const foundNew = invNew.data.data.some((i) => i.serialNumber === newSerialNumber && i.condition === 'NEW');
     assert(foundNew, 'GET /api/v1/inventory?condition=NEW correctly filters NEW serial item');
 
     // Verify Inventory Filtering: condition=USED
-    const invUsed = await api(`/api/v1/inventory?condition=USED&productId=${createdProductId}`, { token: staffToken });
+    const invUsed = await api(`/api/v1/inventory?condition=USED&productId=${createdProductId}`, { token: ownerToken });
     const foundUsed = invUsed.data.data.some((i) => i.serialNumber === usedSerialNumber && i.condition === 'USED');
     assert(foundUsed, 'GET /api/v1/inventory?condition=USED correctly filters USED serial item');
 
     // Verify Inventory Filtering: status=AVAILABLE
-    const invAvail = await api(`/api/v1/inventory?status=AVAILABLE&productId=${createdProductId}`, { token: staffToken });
+    const invAvail = await api(`/api/v1/inventory?status=AVAILABLE&productId=${createdProductId}`, { token: ownerToken });
     const bothAvail = invAvail.data.data.filter((i) => i.serialNumber === newSerialNumber || i.serialNumber === usedSerialNumber);
     assert(bothAvail.length === 2 && bothAvail.every((i) => i.status === 'AVAILABLE'), 'Both units verified with status=AVAILABLE');
 
     // Verify Single Serial Lookup
-    const serialLookup = await api(`/api/v1/inventory/serial/${newSerialNumber}`, { token: staffToken });
+    const serialLookup = await api(`/api/v1/inventory/serial/${newSerialNumber}`, { token: ownerToken });
     assert(
       serialLookup.status === 200 && serialLookup.data.data.serialNumber === newSerialNumber,
       `GET /api/v1/inventory/serial/:serialNumber returns accurate details for ${newSerialNumber}`,
@@ -240,7 +240,7 @@ async function runE2EAudit() {
     // dueAmount = 4000
     const saleRes = await api('/api/v1/sales', {
       method: 'POST',
-      token: staffToken,
+      token: ownerToken,
       body: {
         customerId: createdCustomerId,
         discount: 1000,
@@ -266,13 +266,13 @@ async function runE2EAudit() {
     assert(Number(sale.dueAmount) === 4000, `Invoice dueAmount = 4000 (actual: ${sale.dueAmount})`);
 
     // Verify unit status transitioned to SOLD
-    const lookupSold = await api(`/api/v1/inventory/serial/${newSerialNumber}`, { token: staffToken });
+    const lookupSold = await api(`/api/v1/inventory/serial/${newSerialNumber}`, { token: ownerToken });
     assert(lookupSold.data.data.status === 'SOLD', `Sold item status transitioned from AVAILABLE to SOLD (actual: ${lookupSold.data.data.status})`);
 
     // ATTEMPT TO SELL THE SAME SERIAL NUMBER AGAIN -> EXPECT 400
     const duplicateSale = await api('/api/v1/sales', {
       method: 'POST',
-      token: staffToken,
+      token: ownerToken,
       body: {
         customerId: createdCustomerId,
         paidAmount: 15000,
@@ -290,7 +290,7 @@ async function runE2EAudit() {
     // Customer pays 2500 out of 4000 remaining due
     const payRes = await api('/api/v1/payments', {
       method: 'POST',
-      token: staffToken,
+      token: ownerToken,
       body: {
         saleId: createdSaleId,
         amount: 2500,
@@ -305,14 +305,14 @@ async function runE2EAudit() {
     assert(Number(updatedInvoice.dueAmount) === 1500, `Updated invoice dueAmount = 1500 (actual: ${updatedInvoice.dueAmount})`);
 
     // Verify customer balance reflects the updated due
-    const customerRes = await api(`/api/v1/customers/${createdCustomerId}`, { token: staffToken });
+    const customerRes = await api(`/api/v1/customers/${createdCustomerId}`, { token: ownerToken });
     assert(customerRes.status === 200, 'GET /api/v1/customers/:id returns 200');
     assert(Number(customerRes.data.data.totalDue) === 1500, `Customer totalDue dynamically calculated as 1500 (actual: ${customerRes.data.data.totalDue})`);
 
     // Verify attempting to overpay remaining due fails
     const overpayment = await api('/api/v1/payments', {
       method: 'POST',
-      token: staffToken,
+      token: ownerToken,
       body: {
         saleId: createdSaleId,
         amount: 2000, // Remaining due is only 1500
@@ -330,7 +330,7 @@ async function runE2EAudit() {
     const expenseAmount = 750;
     const expenseRes = await api('/api/v1/expenses', {
       method: 'POST',
-      token: staffToken,
+      token: ownerToken,
       body: {
         title: `Shop Fiber Internet Bill ${ts}`,
         category: 'UTILITY',

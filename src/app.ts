@@ -1,3 +1,4 @@
+import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Express, type Request, type Response } from 'express';
@@ -13,8 +14,9 @@ const app: Express = express();
 // Trust Render's reverse proxy (required for accurate req.ip and express-rate-limit)
 app.set('trust proxy', 1);
 
-// Security headers
+// Security headers & response compression
 app.use(helmet());
+app.use(compression());
 
 // CORS configuration (strict whitelist when CORS_ORIGIN is configured)
 app.use(
@@ -37,9 +39,9 @@ app.use(
 // Logging
 app.use(morgan(config.node_env === 'production' ? 'combined' : 'dev'));
 
-// Body parsing (strict 1mb payload limit)
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+// Body parsing (supports bulk purchase payloads up to 5mb)
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
 // Cookie parsing
 app.use(cookieParser());

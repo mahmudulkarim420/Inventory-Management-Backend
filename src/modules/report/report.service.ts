@@ -2,7 +2,7 @@ import prisma from '../../config/prisma.js';
 import { roundMoney } from '../../utils/index.js';
 
 const getDashboardSummary = async () => {
-  const [salesAgg, purchasesAgg, expensesAgg, availableItems] = await Promise.all([
+  const [salesAgg, purchasesAgg, expensesAgg, stockGroups] = await Promise.all([
     prisma.sale.aggregate({
       _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
       _count: { id: true },
@@ -15,21 +15,21 @@ const getDashboardSummary = async () => {
       _sum: { amount: true },
       _count: { id: true },
     }),
-    prisma.inventoryItem.findMany({
+    prisma.inventoryItem.groupBy({
+      by: ['condition'],
       where: { status: 'AVAILABLE' },
-      select: { condition: true, purchasePrice: true },
+      _sum: { purchasePrice: true },
+      _count: { _all: true },
     }),
   ]);
 
-  const newStockItems = availableItems.filter((i) => i.condition === 'NEW');
-  const usedStockItems = availableItems.filter((i) => i.condition === 'USED');
+  const newGroup = stockGroups.find((g) => g.condition === 'NEW');
+  const usedGroup = stockGroups.find((g) => g.condition === 'USED');
 
-  const newStockValue = roundMoney(
-    newStockItems.reduce((sum, i) => sum + Number(i.purchasePrice), 0),
-  );
-  const usedStockValue = roundMoney(
-    usedStockItems.reduce((sum, i) => sum + Number(i.purchasePrice), 0),
-  );
+  const newUnits = newGroup?._count._all ?? 0;
+  const usedUnits = usedGroup?._count._all ?? 0;
+  const newStockValue = roundMoney(newGroup?._sum.purchasePrice ?? 0);
+  const usedStockValue = roundMoney(usedGroup?._sum.purchasePrice ?? 0);
 
   return {
     sales: {
@@ -43,9 +43,9 @@ const getDashboardSummary = async () => {
       totalPurchaseCost: roundMoney(purchasesAgg._sum.totalAmount || 0),
     },
     stock: {
-      totalAvailableUnits: availableItems.length,
-      newUnits: newStockItems.length,
-      usedUnits: usedStockItems.length,
+      totalAvailableUnits: newUnits + usedUnits,
+      newUnits,
+      usedUnits,
       totalStockValuation: roundMoney(newStockValue + usedStockValue),
       newStockValuation: newStockValue,
       usedStockValuation: usedStockValue,
@@ -66,21 +66,24 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
         }
       : undefined;
 
-  const [sales, expensesAgg] = await Promise.all([
-    prisma.sale.findMany({
+  const [salesAgg, cogsAgg, expensesAgg] = await Promise.all([
+    prisma.sale.aggregate({
       where: {
         ...(dateFilter && { saleDate: dateFilter }),
       },
-      select: {
-        id: true,
+      _sum: {
         subTotal: true,
         discount: true,
         totalAmount: true,
-        items: {
-          select: {
-            unitCost: true,
-          },
-        },
+      },
+      _count: { id: true },
+    }),
+    prisma.saleItem.aggregate({
+      where: {
+        ...(dateFilter && { sale: { saleDate: dateFilter } }),
+      },
+      _sum: {
+        unitCost: true,
       },
     }),
     prisma.expense.aggregate({
@@ -91,21 +94,10 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
     }),
   ]);
 
-  let totalGrossSales = 0;
-  let totalDiscount = 0;
-  let netSales = 0;
-  let costOfGoodsSold = 0;
-
-  for (const sale of sales) {
-    totalGrossSales = roundMoney(totalGrossSales + Number(sale.subTotal));
-    totalDiscount = roundMoney(totalDiscount + Number(sale.discount));
-    netSales = roundMoney(netSales + Number(sale.totalAmount));
-
-    for (const item of sale.items) {
-      costOfGoodsSold = roundMoney(costOfGoodsSold + Number(item.unitCost));
-    }
-  }
-
+  const totalGrossSales = roundMoney(salesAgg._sum.subTotal || 0);
+  const totalDiscount = roundMoney(salesAgg._sum.discount || 0);
+  const netSales = roundMoney(salesAgg._sum.totalAmount || 0);
+  const costOfGoodsSold = roundMoney(cogsAgg._sum.unitCost || 0);
   const grossProfit = roundMoney(netSales - costOfGoodsSold);
   const totalExpenses = roundMoney(expensesAgg._sum.amount || 0);
   const netProfit = roundMoney(grossProfit - totalExpenses);
@@ -116,7 +108,7 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
       endDate: query.endDate || 'PRESENT',
     },
     summary: {
-      invoiceCount: sales.length,
+      invoiceCount: salesAgg._count.id,
       totalGrossSales,
       totalDiscount,
       netSales,

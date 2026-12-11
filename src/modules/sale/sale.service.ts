@@ -66,114 +66,125 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
   const dueAmount = roundMoney(totalAmount - paidAmount);
   const status = computeSaleStatus(totalAmount, paidAmount);
 
-  // 3. Atomic Transaction: Verify customer -> Verify & lock stock -> Mark SOLD -> Create Sale
-  const sale = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    const customer = await tx.customer.findUnique({
-      where: { id: payload.customerId },
-      select: { id: true },
-    });
-    if (!customer) {
-      throw new AppError(404, 'Customer not found');
-    }
+  // 3. Atomic Transaction: Verify customer & stock in single batch -> Mark SOLD -> Create Sale & batch SaleItems
+  return prisma.$transaction(
+    async (tx: Prisma.TransactionClient) => {
+      const [customer, inventoryItems] = await Promise.all([
+        tx.customer.findUnique({
+          where: { id: payload.customerId },
+          select: { id: true, name: true, phone: true },
+        }),
+        tx.inventoryItem.findMany({
+          where: { serialNumber: { in: serials } },
+          select: {
+            id: true,
+            serialNumber: true,
+            status: true,
+            purchasePrice: true,
+          },
+        }),
+      ]);
 
-    const inventoryItems = await tx.inventoryItem.findMany({
-      where: { serialNumber: { in: serials } },
-      select: {
-        id: true,
-        serialNumber: true,
-        status: true,
-        purchasePrice: true,
-      },
-    });
+      if (!customer) {
+        throw new AppError(404, 'Customer not found');
+      }
 
-    if (inventoryItems.length !== serials.length) {
-      const foundSerials = new Set(inventoryItems.map((i) => i.serialNumber));
-      const missing = serials.filter((s) => !foundSerials.has(s));
-      throw new AppError(404, `Serial number(s) not found: ${missing.join(', ')}`);
-    }
+      if (inventoryItems.length !== serials.length) {
+        const foundSerials = new Set(inventoryItems.map((i) => i.serialNumber));
+        const missing = serials.filter((s) => !foundSerials.has(s));
+        throw new AppError(404, `Serial number(s) not found: ${missing.join(', ')}`);
+      }
 
-    const unavailable = inventoryItems.filter((i) => i.status !== 'AVAILABLE');
-    if (unavailable.length > 0) {
-      throw new AppError(
-        400,
-        `Unit(s) not available for sale: ${unavailable.map((u) => `${u.serialNumber} (${u.status})`).join(', ')}`,
-      );
-    }
+      const unavailable = inventoryItems.filter((i) => i.status !== 'AVAILABLE');
+      if (unavailable.length > 0) {
+        throw new AppError(
+          400,
+          `Unit(s) not available for sale: ${unavailable.map((u) => `${u.serialNumber} (${u.status})`).join(', ')}`,
+        );
+      }
 
-    const itemMap = new Map(inventoryItems.map((i) => [i.serialNumber, i]));
+      const itemMap = new Map(inventoryItems.map((i) => [i.serialNumber, i]));
+      const itemIds = inventoryItems.map((i) => i.id);
 
-    // Conditional updateMany prevents concurrent race conditions on the same serial
-    const updateRes = await tx.inventoryItem.updateMany({
-      where: {
-        id: { in: inventoryItems.map((i) => i.id) },
-        status: 'AVAILABLE',
-      },
-      data: { status: 'SOLD' },
-    });
+      // Conditional updateMany prevents concurrent race conditions on the same serial
+      const updateRes = await tx.inventoryItem.updateMany({
+        where: {
+          id: { in: itemIds },
+          status: 'AVAILABLE',
+        },
+        data: { status: 'SOLD' },
+      });
 
-    if (updateRes.count !== inventoryItems.length) {
-      throw new AppError(409, 'One or more selected units were just sold by another transaction');
-    }
+      if (updateRes.count !== inventoryItems.length) {
+        throw new AppError(409, 'One or more selected units were just sold by another transaction');
+      }
 
-    const invoiceNumber = await generateInvoiceNumber(tx);
+      const invoiceNumber = await generateInvoiceNumber(tx);
 
-    return tx.sale.create({
-      data: {
-        invoiceNumber,
-        customerId: payload.customerId,
-        subTotal,
-        discount,
-        totalAmount,
-        paidAmount,
-        dueAmount,
-        status,
-        saleDate: payload.saleDate ? new Date(payload.saleDate) : new Date(),
-        notes: payload.notes,
-        createdById: userId,
-        items: {
-          create: normalizedItems.map((item) => {
+      const createdSale = await tx.sale.create({
+        data: {
+          invoiceNumber,
+          customerId: payload.customerId,
+          subTotal,
+          discount,
+          totalAmount,
+          paidAmount,
+          dueAmount,
+          status,
+          saleDate: payload.saleDate ? new Date(payload.saleDate) : new Date(),
+          notes: payload.notes,
+          createdById: userId,
+        },
+        select: {
+          id: true,
+          invoiceNumber: true,
+          customerId: true,
+          subTotal: true,
+          discount: true,
+          totalAmount: true,
+          paidAmount: true,
+          dueAmount: true,
+          status: true,
+          saleDate: true,
+          notes: true,
+          createdAt: true,
+        },
+      });
+
+      const [createdItems, initialPayment] = await Promise.all([
+        tx.saleItem.createMany({
+          data: normalizedItems.map((item) => {
             const inv = itemMap.get(item.serialNumber)!;
             return {
+              saleId: createdSale.id,
               inventoryItemId: inv.id,
               unitCost: roundMoney(inv.purchasePrice),
               salePrice: item.salePrice,
             };
           }),
-        },
-        ...(paidAmount > 0 && {
-          payments: {
-            create: {
-              customerId: payload.customerId,
-              amount: paidAmount,
-              paymentMethod: payload.paymentMethod || 'CASH',
-              notes: 'Initial payment at time of sale',
-            },
-          },
         }),
-      },
-      include: {
-        customer: { select: { id: true, name: true, phone: true } },
-        items: {
-          select: {
-            id: true,
-            salePrice: true,
-            inventoryItem: {
-              select: {
-                id: true,
-                serialNumber: true,
-                condition: true,
-                warrantyDays: true,
-                product: { select: { id: true, name: true, category: true, brand: true } },
+        paidAmount > 0
+          ? tx.customerPayment.create({
+              data: {
+                customerId: payload.customerId,
+                saleId: createdSale.id,
+                amount: paidAmount,
+                paymentMethod: payload.paymentMethod || 'CASH',
+                notes: 'Initial payment at time of sale',
               },
-            },
-          },
-        },
-        payments: true,
-      },
-    });
-  });
+            })
+          : Promise.resolve(null),
+      ]);
 
-  return sale;
+      return {
+        ...createdSale,
+        customer,
+        itemsCount: createdItems.count,
+        payments: initialPayment ? [initialPayment] : [],
+      };
+    },
+    { maxWait: 10000, timeout: 20000 },
+  );
 };
 
 const getAllSales = async (query: {
@@ -214,7 +225,6 @@ const getAllSales = async (query: {
         dueAmount: true,
         status: true,
         saleDate: true,
-        notes: true,
         createdAt: true,
         customer: { select: { id: true, name: true, phone: true } },
         createdBy: { select: { id: true, name: true } },

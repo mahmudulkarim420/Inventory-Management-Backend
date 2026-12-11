@@ -106,7 +106,12 @@ const getAllPayments = async (query: {
       where,
       skip,
       take: limit,
-      include: {
+      select: {
+        id: true,
+        amount: true,
+        paymentMethod: true,
+        paymentDate: true,
+        notes: true,
         customer: { select: { id: true, name: true, phone: true } },
         sale: {
           select: {

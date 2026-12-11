@@ -56,7 +56,14 @@ const getAllExpenses = async (query: {
       where,
       skip,
       take: limit,
-      include: {
+      select: {
+        id: true,
+        title: true,
+        category: true,
+        amount: true,
+        expenseDate: true,
+        notes: true,
+        createdAt: true,
         createdBy: { select: { id: true, name: true } },
       },
       orderBy: { expenseDate: 'desc' },

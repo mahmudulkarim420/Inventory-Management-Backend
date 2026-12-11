@@ -48,18 +48,41 @@ const getAllCustomers = async (query: { search?: string; page?: string; limit?: 
       where,
       skip,
       take: limit,
-      include: {
-        sales: { select: { totalAmount: true, paidAmount: true, dueAmount: true } },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        email: true,
+        address: true,
+        createdAt: true,
       },
       orderBy: { createdAt: 'desc' },
     }),
     prisma.customer.count({ where }),
   ]);
 
-  const data = customers.map(({ sales, ...customer }) => {
-    const totalDue = roundMoney(sales.reduce((sum, s) => sum + Number(s.dueAmount), 0));
-    const totalPurchased = roundMoney(sales.reduce((sum, s) => sum + Number(s.totalAmount), 0));
-    return { ...customer, totalPurchased, totalDue };
+  const customerIds = customers.map((c) => c.id);
+  const salesGroups = customerIds.length
+    ? await prisma.sale.groupBy({
+        by: ['customerId'],
+        where: { customerId: { in: customerIds } },
+        _sum: { totalAmount: true, dueAmount: true },
+      })
+    : [];
+
+  const totalsMap = new Map(
+    salesGroups.map((g) => [
+      g.customerId,
+      {
+        totalPurchased: roundMoney(g._sum.totalAmount ?? 0),
+        totalDue: roundMoney(g._sum.dueAmount ?? 0),
+      },
+    ]),
+  );
+
+  const data = customers.map((customer) => {
+    const totals = totalsMap.get(customer.id) ?? { totalPurchased: 0, totalDue: 0 };
+    return { ...customer, ...totals };
   });
 
   return { data, meta: buildPaginationMeta(page, limit, total) };
