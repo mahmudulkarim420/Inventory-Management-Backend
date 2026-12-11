@@ -107,10 +107,12 @@ const getCustomerById = async (id: string) => {
           items: {
             select: {
               id: true,
+              quantity: true,
               salePrice: true,
               inventoryItem: {
                 select: {
                   id: true,
+                  isSerialized: true,
                   serialNumber: true,
                   condition: true,
                   product: { select: { id: true, name: true, category: true, brand: true } },

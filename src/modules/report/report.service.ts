@@ -1,5 +1,16 @@
+import { Prisma, ProductCondition } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import { roundMoney } from '../../utils/index.js';
+
+type TStockValuationRow = {
+  condition: ProductCondition;
+  totalUnits: number;
+  stockValuation: Prisma.Decimal;
+};
+
+type TCogsRow = {
+  cogs: Prisma.Decimal;
+};
 
 const getDashboardSummary = async () => {
   const [salesAgg, purchasesAgg, expensesAgg, stockGroups] = await Promise.all([
@@ -15,21 +26,24 @@ const getDashboardSummary = async () => {
       _sum: { amount: true },
       _count: { id: true },
     }),
-    prisma.inventoryItem.groupBy({
-      by: ['condition'],
-      where: { status: 'AVAILABLE' },
-      _sum: { purchasePrice: true },
-      _count: { _all: true },
-    }),
+    prisma.$queryRaw<TStockValuationRow[]>`
+      SELECT
+        condition,
+        COALESCE(SUM(quantity), 0)::int AS "totalUnits",
+        COALESCE(SUM("purchasePrice" * quantity), 0)::numeric(14,2) AS "stockValuation"
+      FROM "InventoryItem"
+      WHERE status = 'AVAILABLE'
+      GROUP BY condition
+    `,
   ]);
 
   const newGroup = stockGroups.find((g) => g.condition === 'NEW');
   const usedGroup = stockGroups.find((g) => g.condition === 'USED');
 
-  const newUnits = newGroup?._count._all ?? 0;
-  const usedUnits = usedGroup?._count._all ?? 0;
-  const newStockValue = roundMoney(newGroup?._sum.purchasePrice ?? 0);
-  const usedStockValue = roundMoney(usedGroup?._sum.purchasePrice ?? 0);
+  const newUnits = Number(newGroup?.totalUnits ?? 0);
+  const usedUnits = Number(usedGroup?.totalUnits ?? 0);
+  const newStockValue = roundMoney(newGroup?.stockValuation ?? 0);
+  const usedStockValue = roundMoney(usedGroup?.stockValuation ?? 0);
 
   return {
     sales: {
@@ -58,15 +72,30 @@ const getDashboardSummary = async () => {
 };
 
 const getProfitLossReport = async (query: { startDate?: string; endDate?: string }) => {
+  const startDate = query.startDate ? new Date(query.startDate) : undefined;
+  const endDate = query.endDate ? new Date(query.endDate) : undefined;
+
   const dateFilter =
-    query.startDate || query.endDate
+    startDate || endDate
       ? {
-          gte: query.startDate ? new Date(query.startDate) : undefined,
-          lte: query.endDate ? new Date(query.endDate) : undefined,
+          gte: startDate,
+          lte: endDate,
         }
       : undefined;
 
-  const [salesAgg, cogsAgg, expensesAgg] = await Promise.all([
+  const saleDateConditions: Prisma.Sql[] = [];
+  if (startDate) {
+    saleDateConditions.push(Prisma.sql`s."saleDate" >= ${startDate}`);
+  }
+  if (endDate) {
+    saleDateConditions.push(Prisma.sql`s."saleDate" <= ${endDate}`);
+  }
+  const cogsWhereClause =
+    saleDateConditions.length > 0
+      ? Prisma.sql`WHERE ${Prisma.join(saleDateConditions, ' AND ')}`
+      : Prisma.empty;
+
+  const [salesAgg, cogsRows, expensesAgg] = await Promise.all([
     prisma.sale.aggregate({
       where: {
         ...(dateFilter && { saleDate: dateFilter }),
@@ -78,14 +107,12 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
       },
       _count: { id: true },
     }),
-    prisma.saleItem.aggregate({
-      where: {
-        ...(dateFilter && { sale: { saleDate: dateFilter } }),
-      },
-      _sum: {
-        unitCost: true,
-      },
-    }),
+    prisma.$queryRaw<TCogsRow[]>`
+      SELECT COALESCE(SUM(si."unitCost" * si.quantity), 0)::numeric(14,2) AS cogs
+      FROM "SaleItem" si
+      INNER JOIN "Sale" s ON s.id = si."saleId"
+      ${cogsWhereClause}
+    `,
     prisma.expense.aggregate({
       where: {
         ...(dateFilter && { expenseDate: dateFilter }),
@@ -97,7 +124,7 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
   const totalGrossSales = roundMoney(salesAgg._sum.subTotal || 0);
   const totalDiscount = roundMoney(salesAgg._sum.discount || 0);
   const netSales = roundMoney(salesAgg._sum.totalAmount || 0);
-  const costOfGoodsSold = roundMoney(cogsAgg._sum.unitCost || 0);
+  const costOfGoodsSold = roundMoney(cogsRows[0]?.cogs ?? 0);
   const grossProfit = roundMoney(netSales - costOfGoodsSold);
   const totalExpenses = roundMoney(expensesAgg._sum.amount || 0);
   const netProfit = roundMoney(grossProfit - totalExpenses);

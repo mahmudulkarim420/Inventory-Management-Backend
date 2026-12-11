@@ -37,7 +37,9 @@ const getInventoryItems = async (query: {
       select: {
         id: true,
         productId: true,
+        isSerialized: true,
         serialNumber: true,
+        quantity: true,
         condition: true,
         status: true,
         purchasePrice: true,
@@ -69,7 +71,9 @@ const getBySerialNumber = async (serialNumber: string) => {
       id: true,
       productId: true,
       purchaseId: true,
+      isSerialized: true,
       serialNumber: true,
+      quantity: true,
       condition: true,
       status: true,
       purchasePrice: true,
@@ -85,10 +89,11 @@ const getBySerialNumber = async (serialNumber: string) => {
           supplier: { select: { id: true, name: true } },
         },
       },
-      saleItem: {
+      saleItems: {
         select: {
           id: true,
           saleId: true,
+          quantity: true,
           salePrice: true,
           unitCost: true,
           sale: {

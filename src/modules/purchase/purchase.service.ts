@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Prisma, ProductCondition } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import {
@@ -10,7 +11,9 @@ import {
 
 type TPurchaseItemInput = {
   productId: string;
-  serialNumber: string;
+  isSerialized?: boolean;
+  serialNumber?: string;
+  quantity?: number;
   condition?: ProductCondition;
   purchasePrice: number;
   warrantyDays?: number;
@@ -24,21 +27,61 @@ type TCreatePurchaseInput = {
   items: TPurchaseItemInput[];
 };
 
+const generateBatchCode = (usedCodes: Set<string>): string => {
+  const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  let code = '';
+  do {
+    const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+    code = `BATCH-${dateStr}-${suffix}`;
+  } while (usedCodes.has(code));
+  return code;
+};
+
 const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => {
-  const normalizedItems = payload.items.map((item) => ({
-    ...item,
-    serialNumber: normalizeSerial(item.serialNumber),
-    purchasePrice: roundMoney(item.purchasePrice),
-  }));
+  const usedSerials = new Set<string>();
+  const normalizedItems = payload.items.map((item) => {
+    const isSerialized = item.isSerialized ?? true;
+    const purchasePrice = roundMoney(item.purchasePrice);
+
+    let serialNumber: string;
+    let quantity: number;
+
+    if (isSerialized) {
+      if (!item.serialNumber || item.serialNumber.trim().length < 2) {
+        throw new AppError(400, 'Serial number is required for serialized inventory items');
+      }
+      serialNumber = normalizeSerial(item.serialNumber);
+      quantity = 1;
+    } else {
+      quantity = item.quantity ?? 1;
+      if (!Number.isInteger(quantity) || quantity < 1) {
+        throw new AppError(400, 'Quantity must be an integer >= 1 for batch inventory items');
+      }
+      serialNumber =
+        item.serialNumber && item.serialNumber.trim().length > 0
+          ? normalizeSerial(item.serialNumber)
+          : generateBatchCode(usedSerials);
+    }
+
+    if (usedSerials.has(serialNumber)) {
+      throw new AppError(400, `Duplicate serial/batch code in purchase list: ${serialNumber}`);
+    }
+    usedSerials.add(serialNumber);
+
+    return {
+      productId: item.productId,
+      isSerialized,
+      serialNumber,
+      quantity,
+      condition: item.condition || 'NEW',
+      purchasePrice,
+      lineTotal: roundMoney(purchasePrice * quantity),
+      warrantyDays: item.warrantyDays,
+    };
+  });
 
   const serials = normalizedItems.map((item) => item.serialNumber);
-  if (new Set(serials).size !== serials.length) {
-    throw new AppError(400, 'Duplicate serial numbers found in the purchase list');
-  }
-
-  const totalAmount = roundMoney(
-    normalizedItems.reduce((sum, item) => sum + item.purchasePrice, 0),
-  );
+  const totalAmount = roundMoney(normalizedItems.reduce((sum, item) => sum + item.lineTotal, 0));
 
   return prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
@@ -68,7 +111,7 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
       if (existingSerials.length > 0) {
         throw new AppError(
           409,
-          `Serial number(s) already exist in inventory: ${existingSerials.map((s) => s.serialNumber).join(', ')}`,
+          `Serial/batch code(s) already exist in inventory: ${existingSerials.map((s) => s.serialNumber).join(', ')}`,
         );
       }
 
@@ -97,8 +140,10 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
         data: normalizedItems.map((item) => ({
           purchaseId: purchase.id,
           productId: item.productId,
+          isSerialized: item.isSerialized,
           serialNumber: item.serialNumber,
-          condition: item.condition || 'NEW',
+          quantity: item.quantity,
+          condition: item.condition,
           status: 'AVAILABLE',
           purchasePrice: item.purchasePrice,
           warrantyDays: item.warrantyDays,
@@ -178,7 +223,9 @@ const getPurchaseById = async (id: string) => {
         select: {
           id: true,
           productId: true,
+          isSerialized: true,
           serialNumber: true,
+          quantity: true,
           condition: true,
           status: true,
           purchasePrice: true,

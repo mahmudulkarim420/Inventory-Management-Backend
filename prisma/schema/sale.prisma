@@ -27,8 +27,12 @@ model SaleItem {
   id              String        @id @default(uuid())
   saleId          String
   sale            Sale          @relation(fields: [saleId], references: [id])
-  inventoryItemId String        @unique // Ekta serial sudhu ekbar-i sell hote parbe
+  inventoryItemId String
   inventoryItem   InventoryItem @relation(fields: [inventoryItemId], references: [id])
-  unitCost        Decimal       @db.Decimal(12, 2) // Snapshot of purchasePrice
-  salePrice       Decimal       @db.Decimal(12, 2)
+  quantity        Int           @default(1)
+  unitCost        Decimal       @db.Decimal(12, 2) // Snapshot of purchasePrice per unit
+  salePrice       Decimal       @db.Decimal(12, 2) // Per-unit sale price
+
+  @@index([saleId])
+  @@index([inventoryItemId])
 }

@@ -82,15 +82,16 @@ const getAllProducts = async (query: {
           productId: { in: productIds },
           status: 'AVAILABLE',
         },
-        _count: { _all: true },
+        _sum: { quantity: true },
       })
     : [];
 
   const stockMap = new Map<string, { new: number; used: number }>();
   for (const row of stockGroups) {
     const entry = stockMap.get(row.productId) ?? { new: 0, used: 0 };
-    if (row.condition === 'NEW') entry.new = row._count._all;
-    else if (row.condition === 'USED') entry.used = row._count._all;
+    const qty = row._sum.quantity ?? 0;
+    if (row.condition === 'NEW') entry.new = qty;
+    else if (row.condition === 'USED') entry.used = qty;
     stockMap.set(row.productId, entry);
   }
 
@@ -117,9 +118,12 @@ const getProductById = async (id: string) => {
         where: { status: 'AVAILABLE' },
         select: {
           id: true,
+          isSerialized: true,
           serialNumber: true,
+          quantity: true,
           condition: true,
           status: true,
+          purchasePrice: true,
           warrantyDays: true,
           createdAt: true,
         },

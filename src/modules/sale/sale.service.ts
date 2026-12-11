@@ -1,4 +1,4 @@
-import { PaymentMethod, Prisma } from '@prisma/client';
+import { ItemStatus, PaymentMethod, Prisma } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import {
   AppError,
@@ -10,8 +10,10 @@ import {
 } from '../../utils/index.js';
 
 type TSaleItemInput = {
-  serialNumber: string;
+  inventoryItemId?: string;
+  serialNumber?: string;
   salePrice: number;
+  quantity?: number;
 };
 
 type TCreateSaleInput = {
@@ -22,6 +24,15 @@ type TCreateSaleInput = {
   saleDate?: string;
   notes?: string;
   items: TSaleItemInput[];
+};
+
+type TLockedInventoryRow = {
+  id: string;
+  serialNumber: string;
+  isSerialized: boolean;
+  quantity: number;
+  status: ItemStatus;
+  purchasePrice: Prisma.Decimal;
 };
 
 const generateInvoiceNumber = async (tx: Prisma.TransactionClient): Promise<string> => {
@@ -40,19 +51,49 @@ const generateInvoiceNumber = async (tx: Prisma.TransactionClient): Promise<stri
 };
 
 const createSale = async (userId: string, payload: TCreateSaleInput) => {
-  // 1. Normalize & check duplicate serials in request
-  const normalizedItems = payload.items.map((item) => ({
-    serialNumber: normalizeSerial(item.serialNumber),
-    salePrice: roundMoney(item.salePrice),
-  }));
-  const serials = normalizedItems.map((i) => i.serialNumber);
+  // 1. Normalize line items & validate no duplicate identifiers in the request
+  const seenIds = new Set<string>();
+  const seenSerials = new Set<string>();
 
-  if (new Set(serials).size !== serials.length) {
-    throw new AppError(400, 'Duplicate serial numbers found in the sale request');
-  }
+  const normalizedLines = payload.items.map((item) => {
+    const inventoryItemId = item.inventoryItemId?.trim();
+    const serialNumber = item.serialNumber ? normalizeSerial(item.serialNumber) : undefined;
+    const quantity = item.quantity ?? 1;
+    const salePrice = roundMoney(item.salePrice);
+
+    if (!inventoryItemId && !serialNumber) {
+      throw new AppError(400, 'Each sale item must include inventoryItemId or serialNumber');
+    }
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      throw new AppError(400, 'Quantity must be an integer >= 1');
+    }
+
+    if (inventoryItemId) {
+      if (seenIds.has(inventoryItemId)) {
+        throw new AppError(400, 'Duplicate inventory items found in the sale request');
+      }
+      seenIds.add(inventoryItemId);
+    }
+    if (serialNumber) {
+      if (seenSerials.has(serialNumber)) {
+        throw new AppError(400, 'Duplicate serial numbers found in the sale request');
+      }
+      seenSerials.add(serialNumber);
+    }
+
+    return {
+      inventoryItemId,
+      serialNumber,
+      quantity,
+      salePrice,
+      lineSubtotal: roundMoney(salePrice * quantity),
+    };
+  });
 
   // 2. Calculate & validate monetary totals with 2-decimal precision
-  const subTotal = roundMoney(normalizedItems.reduce((sum, item) => sum + item.salePrice, 0));
+  const subTotal = roundMoney(
+    normalizedLines.reduce((sum, item) => sum + item.lineSubtotal, 0),
+  );
   const discount = roundMoney(payload.discount ?? 0);
   if (discount < 0 || discount > subTotal) {
     throw new AppError(400, 'Discount cannot be negative or exceed subtotal');
@@ -66,21 +107,31 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
   const dueAmount = roundMoney(totalAmount - paidAmount);
   const status = computeSaleStatus(totalAmount, paidAmount);
 
-  // 3. Atomic Transaction: Verify customer & stock in single batch -> Mark SOLD -> Create Sale & batch SaleItems
+  const requestedIds = normalizedLines
+    .map((l) => l.inventoryItemId)
+    .filter((id): id is string => Boolean(id));
+  const requestedSerials = normalizedLines
+    .map((l) => l.serialNumber)
+    .filter((s): s is string => Boolean(s));
+
+  // 3. Atomic Transaction: Fetch & row-lock stock -> Deduct quantities -> Create Sale & SaleItems
   return prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
-      const [customer, inventoryItems] = await Promise.all([
+      const [customer, matchedItems] = await Promise.all([
         tx.customer.findUnique({
           where: { id: payload.customerId },
           select: { id: true, name: true, phone: true },
         }),
         tx.inventoryItem.findMany({
-          where: { serialNumber: { in: serials } },
+          where: {
+            OR: [
+              ...(requestedIds.length ? [{ id: { in: requestedIds } }] : []),
+              ...(requestedSerials.length ? [{ serialNumber: { in: requestedSerials } }] : []),
+            ],
+          },
           select: {
             id: true,
             serialNumber: true,
-            status: true,
-            purchasePrice: true,
           },
         }),
       ]);
@@ -89,34 +140,109 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
         throw new AppError(404, 'Customer not found');
       }
 
-      if (inventoryItems.length !== serials.length) {
-        const foundSerials = new Set(inventoryItems.map((i) => i.serialNumber));
-        const missing = serials.filter((s) => !foundSerials.has(s));
-        throw new AppError(404, `Serial number(s) not found: ${missing.join(', ')}`);
+      const byId = new Map(matchedItems.map((i) => [i.id, i]));
+      const bySerial = new Map(matchedItems.map((i) => [i.serialNumber, i]));
+
+      const resolvedLineIds: string[] = [];
+      const resolvedUniqueIds = new Set<string>();
+      for (const line of normalizedLines) {
+        const match = line.inventoryItemId
+          ? byId.get(line.inventoryItemId)
+          : bySerial.get(line.serialNumber!);
+
+        if (!match) {
+          throw new AppError(
+            404,
+            `Inventory item not found: ${line.inventoryItemId || line.serialNumber}`,
+          );
+        }
+        if (resolvedUniqueIds.has(match.id)) {
+          throw new AppError(400, 'Duplicate inventory items found in the sale request');
+        }
+        resolvedUniqueIds.add(match.id);
+        resolvedLineIds.push(match.id);
       }
 
-      const unavailable = inventoryItems.filter((i) => i.status !== 'AVAILABLE');
-      if (unavailable.length > 0) {
-        throw new AppError(
-          400,
-          `Unit(s) not available for sale: ${unavailable.map((u) => `${u.serialNumber} (${u.status})`).join(', ')}`,
-        );
-      }
+      // Row-level lock on all target inventory items to prevent concurrent overselling
+      const lockedRows = await tx.$queryRaw<TLockedInventoryRow[]>`
+        SELECT id, "serialNumber", "isSerialized", quantity, status, "purchasePrice"
+        FROM "InventoryItem"
+        WHERE id IN (${Prisma.join(resolvedLineIds)})
+        FOR UPDATE
+      `;
 
-      const itemMap = new Map(inventoryItems.map((i) => [i.serialNumber, i]));
-      const itemIds = inventoryItems.map((i) => i.id);
+      const lockedMap = new Map(lockedRows.map((row) => [row.id, row]));
 
-      // Conditional updateMany prevents concurrent race conditions on the same serial
-      const updateRes = await tx.inventoryItem.updateMany({
-        where: {
-          id: { in: itemIds },
-          status: 'AVAILABLE',
-        },
-        data: { status: 'SOLD' },
+      const serializedIdsToSell: string[] = [];
+      const batchUpdates: Array<{ id: string; nextQty: number; nextStatus: ItemStatus }> = [];
+
+      const saleItemsData = normalizedLines.map((line, index) => {
+        const inv = lockedMap.get(resolvedLineIds[index]);
+        if (!inv) {
+          throw new AppError(404, `Inventory item not found: ${resolvedLineIds[index]}`);
+        }
+
+        if (inv.status !== 'AVAILABLE') {
+          throw new AppError(
+            400,
+            `Unit ${inv.serialNumber} is not available for sale (status: ${inv.status})`,
+          );
+        }
+
+        if (inv.isSerialized) {
+          if (line.quantity !== 1) {
+            throw new AppError(
+              400,
+              `Serialized item ${inv.serialNumber} can only be sold with quantity 1`,
+            );
+          }
+          if (inv.quantity < 1) {
+            throw new AppError(400, `Serialized item ${inv.serialNumber} has no available stock`);
+          }
+          serializedIdsToSell.push(inv.id);
+        } else {
+          if (inv.quantity < line.quantity) {
+            throw new AppError(
+              400,
+              `Insufficient stock for batch ${inv.serialNumber}: requested ${line.quantity}, available ${inv.quantity}`,
+            );
+          }
+          const nextQty = inv.quantity - line.quantity;
+          batchUpdates.push({
+            id: inv.id,
+            nextQty,
+            nextStatus: nextQty === 0 ? 'SOLD' : 'AVAILABLE',
+          });
+        }
+
+        return {
+          inventoryItemId: inv.id,
+          quantity: line.quantity,
+          unitCost: roundMoney(inv.purchasePrice),
+          salePrice: line.salePrice,
+        };
       });
 
-      if (updateRes.count !== inventoryItems.length) {
-        throw new AppError(409, 'One or more selected units were just sold by another transaction');
+      // Apply stock updates atomically
+      if (serializedIdsToSell.length > 0) {
+        const res = await tx.inventoryItem.updateMany({
+          where: { id: { in: serializedIdsToSell }, status: 'AVAILABLE', quantity: { gte: 1 } },
+          data: { quantity: 0, status: 'SOLD' },
+        });
+        if (res.count !== serializedIdsToSell.length) {
+          throw new AppError(409, 'One or more serialized units were just sold by another transaction');
+        }
+      }
+
+      if (batchUpdates.length > 0) {
+        await Promise.all(
+          batchUpdates.map((upd) =>
+            tx.inventoryItem.update({
+              where: { id: upd.id },
+              data: { quantity: upd.nextQty, status: upd.nextStatus },
+            }),
+          ),
+        );
       }
 
       const invoiceNumber = await generateInvoiceNumber(tx);
@@ -153,15 +279,10 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
 
       const [createdItems, initialPayment] = await Promise.all([
         tx.saleItem.createMany({
-          data: normalizedItems.map((item) => {
-            const inv = itemMap.get(item.serialNumber)!;
-            return {
-              saleId: createdSale.id,
-              inventoryItemId: inv.id,
-              unitCost: roundMoney(inv.purchasePrice),
-              salePrice: item.salePrice,
-            };
-          }),
+          data: saleItemsData.map((item) => ({
+            saleId: createdSale.id,
+            ...item,
+          })),
         }),
         paidAmount > 0
           ? tx.customerPayment.create({
@@ -249,11 +370,13 @@ const getSaleById = async (id: string) => {
           id: true,
           saleId: true,
           inventoryItemId: true,
+          quantity: true,
           salePrice: true,
           unitCost: true,
           inventoryItem: {
             select: {
               id: true,
+              isSerialized: true,
               serialNumber: true,
               condition: true,
               status: true,
