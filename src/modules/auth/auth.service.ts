@@ -116,7 +116,11 @@ const refreshToken = async (token: string) => {
     include: { user: true },
   });
 
-  if (!session || session.expiresAt < new Date() || !session.user.isActive) {
+  // Verify that this session exists in DB and is not expired.
+  // `session.user` can be null if the user was deleted out from under the
+  // session (cascade normally removes it, but guard defensively) — return 401
+  // instead of throwing a TypeError that becomes a 500.
+  if (!session || session.expiresAt < new Date() || !session.user || !session.user.isActive) {
     throw new AppError(401, 'Unauthorized: Session has expired or was revoked');
   }
 

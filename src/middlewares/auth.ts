@@ -38,7 +38,14 @@ const auth = (...requiredRoles: UserRole[]) => {
       email: string;
     };
 
-    // Verify user exists and is active
+    // A token without a user id is malformed — treat as unauthorized (401)
+    // rather than letting prisma.user.findUnique throw a 400/500.
+    if (!decoded.id) {
+      throw new AppError(401, 'Unauthorized: Invalid token payload');
+    }
+
+    // Verify user exists and is active. A deleted/deactivated user MUST return
+    // 401 so the frontend's 401 interceptor reliably logs the session out.
     const user = await prisma.user.findUnique({ where: { id: decoded.id } });
     if (!user || !user.isActive) {
       throw new AppError(401, 'User does not exist or is deactivated');
