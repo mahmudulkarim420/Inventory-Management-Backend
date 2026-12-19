@@ -1,4 +1,4 @@
-import { PaymentMethod, Prisma, ProductCondition } from '@prisma/client';
+import { PaymentMethod, Prisma } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import {
   AppError,
@@ -12,7 +12,6 @@ import {
 type TPurchaseItemInput = {
   productId: string;
   quantity: number;
-  condition?: ProductCondition;
   purchasePrice: number;
 };
 
@@ -67,7 +66,6 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
           productId: item.productId,
           unit: product.unit,
           quantity,
-          condition: item.condition || 'NEW',
           purchasePrice,
           lineTotal: roundMoney(purchasePrice * quantity),
         };
@@ -117,7 +115,6 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
             productId: item.productId,
             unit: item.unit,
             quantity: item.quantity,
-            condition: item.condition,
             status: 'AVAILABLE',
             purchasePrice: item.purchasePrice,
           })),
@@ -226,7 +223,6 @@ const getPurchaseById = async (id: string) => {
           productId: true,
           quantity: true,
           unit: true,
-          condition: true,
           status: true,
           purchasePrice: true,
           createdAt: true,

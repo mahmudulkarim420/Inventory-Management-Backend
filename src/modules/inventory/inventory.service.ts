@@ -1,10 +1,21 @@
-import { ItemStatus, Prisma, ProductCondition } from '@prisma/client';
+import { ItemStatus, Prisma } from '@prisma/client';
 import prisma from '../../config/prisma.js';
-import { AppError, buildPaginationMeta, parsePagination } from '../../utils/index.js';
+import {
+  AppError,
+  buildPaginationMeta,
+  parsePagination,
+  roundMoney,
+  roundQty,
+} from '../../utils/index.js';
+
+type TProductStockStatsRow = {
+  productId: string;
+  availableQuantity: Prisma.Decimal;
+  totalStockValue: Prisma.Decimal;
+};
 
 const getInventoryItems = async (query: {
   productId?: string;
-  condition?: ProductCondition;
   status?: ItemStatus;
   search?: string;
   page?: string;
@@ -15,7 +26,6 @@ const getInventoryItems = async (query: {
 
   const where: Prisma.InventoryItemWhereInput = {
     ...(query.productId && { productId: query.productId }),
-    ...(query.condition && { condition: query.condition }),
     ...(query.status && { status: query.status }),
     ...(search && {
       OR: [
@@ -26,7 +36,7 @@ const getInventoryItems = async (query: {
     }),
   };
 
-  const [data, total] = await Promise.all([
+  const [items, total] = await Promise.all([
     prisma.inventoryItem.findMany({
       where,
       skip,
@@ -36,7 +46,6 @@ const getInventoryItems = async (query: {
         productId: true,
         quantity: true,
         unit: true,
-        condition: true,
         status: true,
         purchasePrice: true,
         createdAt: true,
@@ -56,6 +65,45 @@ const getInventoryItems = async (query: {
     }),
     prisma.inventoryItem.count({ where }),
   ]);
+
+  const productIds = [...new Set(items.map((i) => i.productId))];
+  const statsRows = productIds.length
+    ? await prisma.$queryRaw<TProductStockStatsRow[]>`
+        SELECT
+          "productId",
+          COALESCE(SUM(quantity), 0)::numeric(14,3) AS "availableQuantity",
+          COALESCE(SUM("purchasePrice" * quantity), 0)::numeric(14,2) AS "totalStockValue"
+        FROM "InventoryItem"
+        WHERE status = 'AVAILABLE'
+          AND "productId" IN (${Prisma.join(productIds)})
+        GROUP BY "productId"
+      `
+    : [];
+
+  const statsMap = new Map(
+    statsRows.map((row) => {
+      const availableQuantity = roundQty(row.availableQuantity);
+      const totalStockValue = roundMoney(row.totalStockValue);
+      const averageCost =
+        availableQuantity > 0 ? roundMoney(totalStockValue / availableQuantity) : 0;
+      return [row.productId, { availableQuantity, totalStockValue, averageCost }];
+    }),
+  );
+
+  const data = items.map((item) => {
+    const stats = statsMap.get(item.productId) ?? {
+      availableQuantity: 0,
+      totalStockValue: 0,
+      averageCost: 0,
+    };
+
+    return {
+      ...item,
+      availableQuantity: stats.availableQuantity,
+      totalStockValue: stats.totalStockValue,
+      averageCost: stats.averageCost,
+    };
+  });
 
   return { data, meta: buildPaginationMeta(page, limit, total) };
 };

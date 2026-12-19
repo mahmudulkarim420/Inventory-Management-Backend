@@ -1,6 +1,57 @@
 import { Prisma, UnitType } from '@prisma/client';
 import prisma from '../../config/prisma.js';
-import { AppError, buildPaginationMeta, parsePagination, roundQty } from '../../utils/index.js';
+import {
+  AppError,
+  buildPaginationMeta,
+  parsePagination,
+  roundMoney,
+  roundQty,
+} from '../../utils/index.js';
+
+type TProductStockStatsRow = {
+  productId: string;
+  availableQuantity: Prisma.Decimal;
+  totalStockValue: Prisma.Decimal;
+};
+
+const fetchProductStockStats = async (
+  productIds: string[],
+): Promise<
+  Map<string, { availableQuantity: number; totalStockValue: number; averageCost: number }>
+> => {
+  const statsMap = new Map<
+    string,
+    { availableQuantity: number; totalStockValue: number; averageCost: number }
+  >();
+
+  if (productIds.length === 0) return statsMap;
+
+  const rows = await prisma.$queryRaw<TProductStockStatsRow[]>`
+    SELECT
+      "productId",
+      COALESCE(SUM(quantity), 0)::numeric(14,3) AS "availableQuantity",
+      COALESCE(SUM("purchasePrice" * quantity), 0)::numeric(14,2) AS "totalStockValue"
+    FROM "InventoryItem"
+    WHERE status = 'AVAILABLE'
+      AND "productId" IN (${Prisma.join(productIds)})
+    GROUP BY "productId"
+  `;
+
+  for (const row of rows) {
+    const availableQuantity = roundQty(row.availableQuantity);
+    const totalStockValue = roundMoney(row.totalStockValue);
+    const averageCost =
+      availableQuantity > 0 ? roundMoney(totalStockValue / availableQuantity) : 0;
+
+    statsMap.set(row.productId, {
+      availableQuantity,
+      totalStockValue,
+      averageCost,
+    });
+  }
+
+  return statsMap;
+};
 
 const createProduct = async (payload: {
   name: string;
@@ -48,13 +99,15 @@ const getAllProducts = async (query: {
   limit?: string;
 }) => {
   const { page, limit, skip } = parsePagination(query);
+  const search = query.search?.trim();
+
   const where: Prisma.ProductWhereInput = {
     ...(query.category && { category: { equals: query.category.trim(), mode: 'insensitive' } }),
-    ...(query.search && {
+    ...(search && {
       OR: [
-        { name: { contains: query.search.trim(), mode: 'insensitive' } },
-        { brand: { contains: query.search.trim(), mode: 'insensitive' } },
-        { model: { contains: query.search.trim(), mode: 'insensitive' } },
+        { name: { contains: search, mode: 'insensitive' } },
+        { brand: { contains: search, mode: 'insensitive' } },
+        { model: { contains: search, mode: 'insensitive' } },
       ],
     }),
   };
@@ -78,35 +131,22 @@ const getAllProducts = async (query: {
     prisma.product.count({ where }),
   ]);
 
-  const productIds = products.map((p) => p.id);
-  const stockGroups = productIds.length
-    ? await prisma.inventoryItem.groupBy({
-        by: ['productId', 'condition'],
-        where: {
-          productId: { in: productIds },
-          status: 'AVAILABLE',
-        },
-        _sum: { quantity: true },
-      })
-    : [];
-
-  const stockMap = new Map<string, { new: number; used: number }>();
-  for (const row of stockGroups) {
-    const entry = stockMap.get(row.productId) ?? { new: 0, used: 0 };
-    const qty = roundQty(row._sum.quantity ?? 0);
-    if (row.condition === 'NEW') entry.new = qty;
-    else if (row.condition === 'USED') entry.used = qty;
-    stockMap.set(row.productId, entry);
-  }
+  const statsMap = await fetchProductStockStats(products.map((p) => p.id));
 
   const data = products.map((product) => {
-    const counts = stockMap.get(product.id) ?? { new: 0, used: 0 };
+    const stats = statsMap.get(product.id) ?? {
+      availableQuantity: 0,
+      totalStockValue: 0,
+      averageCost: 0,
+    };
+
     return {
       ...product,
+      availableQuantity: stats.availableQuantity,
+      totalStockValue: stats.totalStockValue,
+      averageCost: stats.averageCost,
       stock: {
-        totalAvailable: roundQty(counts.new + counts.used),
-        new: counts.new,
-        used: counts.used,
+        totalAvailable: stats.availableQuantity,
       },
     };
   });
@@ -115,26 +155,41 @@ const getAllProducts = async (query: {
 };
 
 const getProductById = async (id: string) => {
-  const product = await prisma.product.findUnique({
-    where: { id },
-    include: {
-      inventoryItems: {
-        where: { status: 'AVAILABLE' },
-        select: {
-          id: true,
-          quantity: true,
-          unit: true,
-          condition: true,
-          status: true,
-          purchasePrice: true,
-          createdAt: true,
+  const [product, statsMap] = await Promise.all([
+    prisma.product.findUnique({
+      where: { id },
+      include: {
+        inventoryItems: {
+          where: { status: 'AVAILABLE' },
+          select: {
+            id: true,
+            quantity: true,
+            unit: true,
+            status: true,
+            purchasePrice: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: 'desc' },
         },
-        orderBy: { createdAt: 'desc' },
       },
-    },
-  });
+    }),
+    fetchProductStockStats([id]),
+  ]);
+
   if (!product) throw new AppError(404, 'Product not found');
-  return product;
+
+  const stats = statsMap.get(id) ?? {
+    availableQuantity: 0,
+    totalStockValue: 0,
+    averageCost: 0,
+  };
+
+  return {
+    ...product,
+    availableQuantity: stats.availableQuantity,
+    totalStockValue: stats.totalStockValue,
+    averageCost: stats.averageCost,
+  };
 };
 
 const updateProduct = async (

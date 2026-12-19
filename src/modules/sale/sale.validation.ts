@@ -9,7 +9,6 @@ const saleItemSchema = z.object({
 export const createSaleSchema = z.object({
   body: z.object({
     customerId: z.string().uuid('Invalid customer ID'),
-    discount: z.number().min(0).default(0),
     paidAmount: z.number().min(0).default(0),
     paymentMethod: z.enum(['CASH', 'BKASH', 'NAGAD', 'BANK', 'CARD']).default('CASH'),
     saleDate: z.string().datetime().optional(),

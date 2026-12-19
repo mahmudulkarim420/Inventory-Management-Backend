@@ -18,7 +18,6 @@ type TSaleItemInput = {
 
 type TCreateSaleInput = {
   customerId: string;
-  discount?: number;
   paidAmount?: number;
   paymentMethod?: PaymentMethod;
   saleDate?: string;
@@ -142,12 +141,8 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
         };
       });
 
-      const discount = roundMoney(payload.discount ?? 0);
-      if (discount < 0 || discount > subTotal) {
-        throw new AppError(400, 'Discount cannot be negative or exceed subtotal');
-      }
-
-      const totalAmount = roundMoney(subTotal - discount);
+      const discount = 0;
+      const totalAmount = subTotal;
       const paidAmount = roundMoney(payload.paidAmount ?? 0);
       if (paidAmount < 0 || paidAmount > totalAmount) {
         throw new AppError(400, 'Paid amount cannot be negative or exceed total invoice amount');
@@ -186,7 +181,6 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
           invoiceNumber: true,
           customerId: true,
           subTotal: true,
-          discount: true,
           totalAmount: true,
           paidAmount: true,
           dueAmount: true,
@@ -260,7 +254,6 @@ const getAllSales = async (query: {
         invoiceNumber: true,
         customerId: true,
         subTotal: true,
-        discount: true,
         totalAmount: true,
         paidAmount: true,
         dueAmount: true,
@@ -305,7 +298,6 @@ const getSaleById = async (id: string) => {
             select: {
               id: true,
               unit: true,
-              condition: true,
               status: true,
               purchasePrice: true,
               product: {

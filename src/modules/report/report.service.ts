@@ -1,9 +1,8 @@
-import { Prisma, ProductCondition } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import { roundMoney, roundQty } from '../../utils/index.js';
 
 type TStockValuationRow = {
-  condition: ProductCondition;
   totalUnits: Prisma.Decimal;
   stockValuation: Prisma.Decimal;
 };
@@ -13,7 +12,7 @@ type TCogsRow = {
 };
 
 const getDashboardSummary = async () => {
-  const [salesAgg, purchasesAgg, expensesAgg, stockGroups] = await Promise.all([
+  const [salesAgg, purchasesAgg, expensesAgg, stockRows] = await Promise.all([
     prisma.sale.aggregate({
       _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
       _count: { id: true },
@@ -28,22 +27,15 @@ const getDashboardSummary = async () => {
     }),
     prisma.$queryRaw<TStockValuationRow[]>`
       SELECT
-        condition,
         COALESCE(SUM(quantity), 0)::numeric(14,3) AS "totalUnits",
         COALESCE(SUM("purchasePrice" * quantity), 0)::numeric(14,2) AS "stockValuation"
       FROM "InventoryItem"
       WHERE status = 'AVAILABLE'
-      GROUP BY condition
     `,
   ]);
 
-  const newGroup = stockGroups.find((g) => g.condition === 'NEW');
-  const usedGroup = stockGroups.find((g) => g.condition === 'USED');
-
-  const newUnits = roundQty(newGroup?.totalUnits ?? 0);
-  const usedUnits = roundQty(usedGroup?.totalUnits ?? 0);
-  const newStockValue = roundMoney(newGroup?.stockValuation ?? 0);
-  const usedStockValue = roundMoney(usedGroup?.stockValuation ?? 0);
+  const totalAvailableUnits = roundQty(stockRows[0]?.totalUnits ?? 0);
+  const totalStockValuation = roundMoney(stockRows[0]?.stockValuation ?? 0);
 
   return {
     sales: {
@@ -59,12 +51,8 @@ const getDashboardSummary = async () => {
       totalSupplierDue: roundMoney(purchasesAgg._sum.dueAmount || 0),
     },
     stock: {
-      totalAvailableUnits: roundQty(newUnits + usedUnits),
-      newUnits,
-      usedUnits,
-      totalStockValuation: roundMoney(newStockValue + usedStockValue),
-      newStockValuation: newStockValue,
-      usedStockValuation: usedStockValue,
+      totalAvailableUnits,
+      totalStockValuation,
     },
     expenses: {
       totalExpenseEntries: expensesAgg._count.id,
@@ -104,7 +92,6 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
       },
       _sum: {
         subTotal: true,
-        discount: true,
         totalAmount: true,
       },
       _count: { id: true },
@@ -124,7 +111,6 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
   ]);
 
   const totalGrossSales = roundMoney(salesAgg._sum.subTotal || 0);
-  const totalDiscount = roundMoney(salesAgg._sum.discount || 0);
   const netSales = roundMoney(salesAgg._sum.totalAmount || 0);
   const costOfGoodsSold = roundMoney(cogsRows[0]?.cogs ?? 0);
   const grossProfit = roundMoney(netSales - costOfGoodsSold);
@@ -139,7 +125,6 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
     summary: {
       invoiceCount: salesAgg._count.id,
       totalGrossSales,
-      totalDiscount,
       netSales,
       costOfGoodsSold,
       grossProfit,
