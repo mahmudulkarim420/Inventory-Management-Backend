@@ -14,7 +14,7 @@ const create = catchAsync(async (req: Request, res: Response) => {
 
 const getAll = catchAsync(async (req: Request, res: Response) => {
   const result = await PaymentService.getAllPayments(
-    req.query as { customerId?: string; saleId?: string; page?: string; limit?: string },
+    req.query as { customerId?: string; saleId?: string; search?: string; page?: string; limit?: string },
   );
   sendResponse(res, {
     statusCode: 200,

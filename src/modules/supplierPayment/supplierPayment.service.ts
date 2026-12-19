@@ -106,6 +106,7 @@ const getAllSupplierPayments = async (query: {
       OR: [
         { notes: { contains: search, mode: 'insensitive' } },
         { supplier: { name: { contains: search, mode: 'insensitive' } } },
+        { supplier: { phone: { contains: search, mode: 'insensitive' } } },
         { purchase: { invoiceNumber: { contains: search, mode: 'insensitive' } } },
       ],
     }),
@@ -135,7 +136,7 @@ const getAllSupplierPayments = async (query: {
           },
         },
       },
-      orderBy: { paymentDate: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
     prisma.supplierPayment.count({ where }),
   ]);

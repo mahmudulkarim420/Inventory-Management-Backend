@@ -16,6 +16,7 @@ const getAll = catchAsync(async (req: Request, res: Response) => {
   const result = await ExpenseService.getAllExpenses(
     req.query as {
       category?: string;
+      search?: string;
       startDate?: string;
       endDate?: string;
       page?: string;

@@ -33,14 +33,24 @@ const createExpense = async (userId: string, payload: TCreateExpenseInput) => {
 
 const getAllExpenses = async (query: {
   category?: string;
+  search?: string;
   startDate?: string;
   endDate?: string;
   page?: string;
   limit?: string;
 }) => {
   const { page, limit, skip } = parsePagination(query);
+  const search = query.search?.trim();
+
   const where: Prisma.ExpenseWhereInput = {
     ...(query.category && { category: query.category.trim().toUpperCase() }),
+    ...(search && {
+      OR: [
+        { title: { contains: search, mode: 'insensitive' } },
+        { category: { contains: search, mode: 'insensitive' } },
+        { notes: { contains: search, mode: 'insensitive' } },
+      ],
+    }),
     ...(query.startDate || query.endDate
       ? {
           expenseDate: {
@@ -66,7 +76,7 @@ const getAllExpenses = async (query: {
         createdAt: true,
         createdBy: { select: { id: true, name: true } },
       },
-      orderBy: { expenseDate: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
     prisma.expense.count({ where }),
   ]);

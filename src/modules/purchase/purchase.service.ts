@@ -146,16 +146,26 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
 const getAllPurchases = async (query: {
   supplierId?: string;
   dueOnly?: string;
+  search?: string;
   startDate?: string;
   endDate?: string;
   page?: string;
   limit?: string;
 }) => {
   const { page, limit, skip } = parsePagination(query);
+  const search = query.search?.trim();
 
   const where: Prisma.PurchaseWhereInput = {
     ...(query.supplierId && { supplierId: query.supplierId }),
     ...(query.dueOnly === 'true' && { dueAmount: { gt: 0 } }),
+    ...(search && {
+      OR: [
+        { invoiceNumber: { contains: search, mode: 'insensitive' } },
+        { notes: { contains: search, mode: 'insensitive' } },
+        { supplier: { name: { contains: search, mode: 'insensitive' } } },
+        { supplier: { phone: { contains: search, mode: 'insensitive' } } },
+      ],
+    }),
     ...(query.startDate || query.endDate
       ? {
           purchaseDate: {
@@ -192,7 +202,7 @@ const getAllPurchases = async (query: {
         },
         _count: { select: { items: true } },
       },
-      orderBy: { purchaseDate: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
     prisma.purchase.count({ where }),
   ]);

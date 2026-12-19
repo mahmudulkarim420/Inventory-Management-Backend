@@ -61,7 +61,7 @@ const getInventoryItems = async (query: {
           },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
     prisma.inventoryItem.count({ where }),
   ]);

@@ -39,6 +39,7 @@ const getAllCustomers = async (query: { search?: string; page?: string; limit?: 
         OR: [
           { name: { contains: search, mode: 'insensitive' } },
           { phone: { contains: normalizePhone(search), mode: 'insensitive' } },
+          { email: { contains: search, mode: 'insensitive' } },
         ],
       }
     : {};
@@ -56,7 +57,7 @@ const getAllCustomers = async (query: { search?: string; page?: string; limit?: 
         address: true,
         createdAt: true,
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
     prisma.customer.count({ where }),
   ]);

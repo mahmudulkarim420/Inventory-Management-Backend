@@ -126,7 +126,7 @@ const getAllProducts = async (query: {
         unit: true,
         createdAt: true,
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
     prisma.product.count({ where }),
   ]);

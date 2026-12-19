@@ -92,13 +92,24 @@ const recordDuePayment = async (payload: TCreatePaymentInput) => {
 const getAllPayments = async (query: {
   customerId?: string;
   saleId?: string;
+  search?: string;
   page?: string;
   limit?: string;
 }) => {
   const { page, limit, skip } = parsePagination(query);
+  const search = query.search?.trim();
+
   const where: Prisma.CustomerPaymentWhereInput = {
     ...(query.customerId && { customerId: query.customerId }),
     ...(query.saleId && { saleId: query.saleId }),
+    ...(search && {
+      OR: [
+        { notes: { contains: search, mode: 'insensitive' } },
+        { customer: { name: { contains: search, mode: 'insensitive' } } },
+        { customer: { phone: { contains: search, mode: 'insensitive' } } },
+        { sale: { invoiceNumber: { contains: search, mode: 'insensitive' } } },
+      ],
+    }),
   };
 
   const [data, total] = await Promise.all([
@@ -123,7 +134,7 @@ const getAllPayments = async (query: {
           },
         },
       },
-      orderBy: { paymentDate: 'desc' },
+      orderBy: [{ paymentDate: 'desc' }, { id: 'desc' }],
     }),
     prisma.customerPayment.count({ where }),
   ]);

@@ -225,15 +225,26 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
 const getAllSales = async (query: {
   customerId?: string;
   dueOnly?: string;
+  search?: string;
   startDate?: string;
   endDate?: string;
   page?: string;
   limit?: string;
 }) => {
   const { page, limit, skip } = parsePagination(query);
+  const search = query.search?.trim();
+
   const where: Prisma.SaleWhereInput = {
     ...(query.customerId && { customerId: query.customerId }),
     ...(query.dueOnly === 'true' && { dueAmount: { gt: 0 } }),
+    ...(search && {
+      OR: [
+        { invoiceNumber: { contains: search, mode: 'insensitive' } },
+        { notes: { contains: search, mode: 'insensitive' } },
+        { customer: { name: { contains: search, mode: 'insensitive' } } },
+        { customer: { phone: { contains: search, mode: 'insensitive' } } },
+      ],
+    }),
     ...(query.startDate || query.endDate
       ? {
           saleDate: {
@@ -271,7 +282,7 @@ const getAllSales = async (query: {
         },
         _count: { select: { items: true } },
       },
-      orderBy: { saleDate: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
     prisma.sale.count({ where }),
   ]);

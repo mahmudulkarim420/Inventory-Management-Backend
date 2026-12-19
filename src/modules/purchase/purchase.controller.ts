@@ -17,6 +17,7 @@ const getAll = catchAsync(async (req: Request, res: Response) => {
     req.query as {
       supplierId?: string;
       dueOnly?: string;
+      search?: string;
       startDate?: string;
       endDate?: string;
       page?: string;
