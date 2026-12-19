@@ -9,6 +9,7 @@ import {
 } from './money.js';
 import { normalizePhone } from './normalize.js';
 import { parsePagination, buildPaginationMeta } from './pagination.js';
+import { parseDateRange } from './dateRange.js';
 
 export {
   AppError,
@@ -21,4 +22,5 @@ export {
   normalizePhone,
   parsePagination,
   buildPaginationMeta,
+  parseDateRange,
 };

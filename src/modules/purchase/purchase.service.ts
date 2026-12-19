@@ -4,6 +4,7 @@ import {
   AppError,
   buildPaginationMeta,
   computeSaleStatus,
+  parseDateRange,
   parsePagination,
   roundMoney,
   validateUnitQuantity,
@@ -155,6 +156,8 @@ const getAllPurchases = async (query: {
   const { page, limit, skip } = parsePagination(query);
   const search = query.search?.trim();
 
+  const dateRange = parseDateRange(query.startDate, query.endDate);
+
   const where: Prisma.PurchaseWhereInput = {
     ...(query.supplierId && { supplierId: query.supplierId }),
     ...(query.dueOnly === 'true' && { dueAmount: { gt: 0 } }),
@@ -166,14 +169,7 @@ const getAllPurchases = async (query: {
         { supplier: { phone: { contains: search, mode: 'insensitive' } } },
       ],
     }),
-    ...(query.startDate || query.endDate
-      ? {
-          purchaseDate: {
-            ...(query.startDate && { gte: new Date(query.startDate) }),
-            ...(query.endDate && { lte: new Date(query.endDate) }),
-          },
-        }
-      : {}),
+    ...(dateRange && { purchaseDate: dateRange }),
   };
 
   const [data, total] = await Promise.all([

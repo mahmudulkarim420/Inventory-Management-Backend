@@ -2,8 +2,10 @@ import { Request, Response } from 'express';
 import { catchAsync, sendResponse } from '../../utils/index.js';
 import { ReportService } from './report.service.js';
 
-const dashboard = catchAsync(async (_req: Request, res: Response) => {
-  const result = await ReportService.getDashboardSummary();
+const dashboard = catchAsync(async (req: Request, res: Response) => {
+  const result = await ReportService.getDashboardSummary(
+    req.query as { startDate?: string; endDate?: string },
+  );
   sendResponse(res, {
     statusCode: 200,
     success: true,

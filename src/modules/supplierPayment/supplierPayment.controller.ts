@@ -18,6 +18,8 @@ const getAll = catchAsync(async (req: Request, res: Response) => {
       supplierId?: string;
       purchaseId?: string;
       search?: string;
+      startDate?: string;
+      endDate?: string;
       page?: string;
       limit?: string;
     },

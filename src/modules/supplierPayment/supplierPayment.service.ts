@@ -4,6 +4,7 @@ import {
   AppError,
   buildPaginationMeta,
   computeSaleStatus,
+  parseDateRange,
   parsePagination,
   roundMoney,
 } from '../../utils/index.js';
@@ -93,15 +94,19 @@ const getAllSupplierPayments = async (query: {
   supplierId?: string;
   purchaseId?: string;
   search?: string;
+  startDate?: string;
+  endDate?: string;
   page?: string;
   limit?: string;
 }) => {
   const { page, limit, skip } = parsePagination(query);
   const search = query.search?.trim();
+  const dateRange = parseDateRange(query.startDate, query.endDate);
 
   const where: Prisma.SupplierPaymentWhereInput = {
     ...(query.supplierId && { supplierId: query.supplierId }),
     ...(query.purchaseId && { purchaseId: query.purchaseId }),
+    ...(dateRange && { paymentDate: dateRange }),
     ...(search && {
       OR: [
         { notes: { contains: search, mode: 'insensitive' } },

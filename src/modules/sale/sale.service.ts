@@ -4,6 +4,7 @@ import {
   AppError,
   buildPaginationMeta,
   computeSaleStatus,
+  parseDateRange,
   parsePagination,
   roundMoney,
   roundQty,
@@ -234,6 +235,8 @@ const getAllSales = async (query: {
   const { page, limit, skip } = parsePagination(query);
   const search = query.search?.trim();
 
+  const dateRange = parseDateRange(query.startDate, query.endDate);
+
   const where: Prisma.SaleWhereInput = {
     ...(query.customerId && { customerId: query.customerId }),
     ...(query.dueOnly === 'true' && { dueAmount: { gt: 0 } }),
@@ -245,14 +248,7 @@ const getAllSales = async (query: {
         { customer: { phone: { contains: search, mode: 'insensitive' } } },
       ],
     }),
-    ...(query.startDate || query.endDate
-      ? {
-          saleDate: {
-            ...(query.startDate && { gte: new Date(query.startDate) }),
-            ...(query.endDate && { lte: new Date(query.endDate) }),
-          },
-        }
-      : {}),
+    ...(dateRange && { saleDate: dateRange }),
   };
 
   const [data, total] = await Promise.all([

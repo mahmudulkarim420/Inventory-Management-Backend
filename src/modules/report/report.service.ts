@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../../config/prisma.js';
-import { roundMoney, roundQty } from '../../utils/index.js';
+import { parseDateRange, roundMoney, roundQty } from '../../utils/index.js';
 
 type TStockValuationRow = {
   totalUnits: Prisma.Decimal;
@@ -11,17 +11,28 @@ type TCogsRow = {
   cogs: Prisma.Decimal;
 };
 
-const getDashboardSummary = async () => {
+const getDashboardSummary = async (query: { startDate?: string; endDate?: string } = {}) => {
+  const dateFilter = parseDateRange(query.startDate, query.endDate);
+
   const [salesAgg, purchasesAgg, expensesAgg, stockRows] = await Promise.all([
     prisma.sale.aggregate({
+      where: {
+        ...(dateFilter && { saleDate: dateFilter }),
+      },
       _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
       _count: { id: true },
     }),
     prisma.purchase.aggregate({
+      where: {
+        ...(dateFilter && { purchaseDate: dateFilter }),
+      },
       _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
       _count: { id: true },
     }),
     prisma.expense.aggregate({
+      where: {
+        ...(dateFilter && { expenseDate: dateFilter }),
+      },
       _sum: { amount: true },
       _count: { id: true },
     }),
@@ -38,6 +49,10 @@ const getDashboardSummary = async () => {
   const totalStockValuation = roundMoney(stockRows[0]?.stockValuation ?? 0);
 
   return {
+    period: {
+      startDate: query.startDate || 'ALL_TIME',
+      endDate: query.endDate || 'PRESENT',
+    },
     sales: {
       totalInvoices: salesAgg._count.id,
       totalRevenue: roundMoney(salesAgg._sum.totalAmount || 0),
@@ -62,23 +77,14 @@ const getDashboardSummary = async () => {
 };
 
 const getProfitLossReport = async (query: { startDate?: string; endDate?: string }) => {
-  const startDate = query.startDate ? new Date(query.startDate) : undefined;
-  const endDate = query.endDate ? new Date(query.endDate) : undefined;
-
-  const dateFilter =
-    startDate || endDate
-      ? {
-          gte: startDate,
-          lte: endDate,
-        }
-      : undefined;
+  const dateFilter = parseDateRange(query.startDate, query.endDate);
 
   const saleDateConditions: Prisma.Sql[] = [];
-  if (startDate) {
-    saleDateConditions.push(Prisma.sql`s."saleDate" >= ${startDate}`);
+  if (dateFilter?.gte) {
+    saleDateConditions.push(Prisma.sql`s."saleDate" >= ${dateFilter.gte}`);
   }
-  if (endDate) {
-    saleDateConditions.push(Prisma.sql`s."saleDate" <= ${endDate}`);
+  if (dateFilter?.lte) {
+    saleDateConditions.push(Prisma.sql`s."saleDate" <= ${dateFilter.lte}`);
   }
   const cogsWhereClause =
     saleDateConditions.length > 0

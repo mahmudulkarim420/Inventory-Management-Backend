@@ -1,6 +1,12 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../../config/prisma.js';
-import { AppError, buildPaginationMeta, parsePagination, roundMoney } from '../../utils/index.js';
+import {
+  AppError,
+  buildPaginationMeta,
+  parseDateRange,
+  parsePagination,
+  roundMoney,
+} from '../../utils/index.js';
 
 type TCreateExpenseInput = {
   title: string;
@@ -42,6 +48,8 @@ const getAllExpenses = async (query: {
   const { page, limit, skip } = parsePagination(query);
   const search = query.search?.trim();
 
+  const dateRange = parseDateRange(query.startDate, query.endDate);
+
   const where: Prisma.ExpenseWhereInput = {
     ...(query.category && { category: query.category.trim().toUpperCase() }),
     ...(search && {
@@ -51,14 +59,7 @@ const getAllExpenses = async (query: {
         { notes: { contains: search, mode: 'insensitive' } },
       ],
     }),
-    ...(query.startDate || query.endDate
-      ? {
-          expenseDate: {
-            ...(query.startDate && { gte: new Date(query.startDate) }),
-            ...(query.endDate && { lte: new Date(query.endDate) }),
-          },
-        }
-      : {}),
+    ...(dateRange && { expenseDate: dateRange }),
   };
 
   const [data, total] = await Promise.all([
