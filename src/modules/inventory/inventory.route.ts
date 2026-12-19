@@ -6,7 +6,6 @@ import { InventoryController } from './inventory.controller.js';
 const router = Router();
 
 router.get('/', auth('OWNER'), InventoryController.getAll);
-router.get('/serial/:serialNumber', auth('OWNER'), InventoryController.getBySerial);
 router.patch(
   '/:id/status',
   auth('OWNER'),

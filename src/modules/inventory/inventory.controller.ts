@@ -21,17 +21,6 @@ const getAll = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
-const getBySerial = catchAsync(async (req: Request, res: Response) => {
-  const serialNumber = req.params.serialNumber as string;
-  const result = await InventoryService.getBySerialNumber(serialNumber);
-  sendResponse(res, {
-    statusCode: 200,
-    success: true,
-    message: 'Inventory item retrieved',
-    data: result,
-  });
-});
-
 const updateStatus = catchAsync(async (req: Request, res: Response) => {
   const id = req.params.id as string;
   const result = await InventoryService.updateItemStatus(id, req.body.status);
@@ -43,4 +32,4 @@ const updateStatus = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
-export const InventoryController = { getAll, getBySerial, updateStatus };
+export const InventoryController = { getAll, updateStatus };

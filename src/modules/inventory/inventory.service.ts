@@ -1,11 +1,6 @@
 import { ItemStatus, Prisma, ProductCondition } from '@prisma/client';
 import prisma from '../../config/prisma.js';
-import {
-  AppError,
-  buildPaginationMeta,
-  normalizeSerial,
-  parsePagination,
-} from '../../utils/index.js';
+import { AppError, buildPaginationMeta, parsePagination } from '../../utils/index.js';
 
 const getInventoryItems = async (query: {
   productId?: string;
@@ -16,15 +11,17 @@ const getInventoryItems = async (query: {
   limit?: string;
 }) => {
   const { page, limit, skip } = parsePagination(query);
+  const search = query.search?.trim();
 
   const where: Prisma.InventoryItemWhereInput = {
     ...(query.productId && { productId: query.productId }),
     ...(query.condition && { condition: query.condition }),
     ...(query.status && { status: query.status }),
-    ...(query.search && {
+    ...(search && {
       OR: [
-        { serialNumber: { contains: query.search.trim(), mode: 'insensitive' } },
-        { product: { name: { contains: query.search.trim(), mode: 'insensitive' } } },
+        { product: { name: { contains: search, mode: 'insensitive' } } },
+        { product: { brand: { contains: search, mode: 'insensitive' } } },
+        { product: { model: { contains: search, mode: 'insensitive' } } },
       ],
     }),
   };
@@ -37,18 +34,16 @@ const getInventoryItems = async (query: {
       select: {
         id: true,
         productId: true,
-        isSerialized: true,
-        serialNumber: true,
         quantity: true,
         condition: true,
         status: true,
         purchasePrice: true,
-        warrantyDays: true,
         createdAt: true,
-        product: { select: { id: true, name: true, category: true, brand: true } },
+        product: { select: { id: true, name: true, category: true, brand: true, model: true } },
         purchase: {
           select: {
             id: true,
+            invoiceNumber: true,
             purchaseDate: true,
             supplier: { select: { id: true, name: true } },
           },
@@ -60,59 +55,6 @@ const getInventoryItems = async (query: {
   ]);
 
   return { data, meta: buildPaginationMeta(page, limit, total) };
-};
-
-const getBySerialNumber = async (serialNumber: string) => {
-  const normalized = normalizeSerial(serialNumber);
-
-  const item = await prisma.inventoryItem.findUnique({
-    where: { serialNumber: normalized },
-    select: {
-      id: true,
-      productId: true,
-      purchaseId: true,
-      isSerialized: true,
-      serialNumber: true,
-      quantity: true,
-      condition: true,
-      status: true,
-      purchasePrice: true,
-      warrantyDays: true,
-      createdAt: true,
-      updatedAt: true,
-      product: true,
-      purchase: {
-        select: {
-          id: true,
-          invoiceNumber: true,
-          purchaseDate: true,
-          supplier: { select: { id: true, name: true } },
-        },
-      },
-      saleItems: {
-        select: {
-          id: true,
-          saleId: true,
-          quantity: true,
-          salePrice: true,
-          unitCost: true,
-          sale: {
-            select: {
-              id: true,
-              invoiceNumber: true,
-              saleDate: true,
-              customer: { select: { id: true, name: true, phone: true } },
-            },
-          },
-        },
-      },
-    },
-  });
-
-  if (!item) {
-    throw new AppError(404, 'No unit found with this serial number');
-  }
-  return item;
 };
 
 const updateItemStatus = async (id: string, status: 'AVAILABLE' | 'DAMAGED') => {
@@ -130,6 +72,5 @@ const updateItemStatus = async (id: string, status: 'AVAILABLE' | 'DAMAGED') => 
 
 export const InventoryService = {
   getInventoryItems,
-  getBySerialNumber,
   updateItemStatus,
 };

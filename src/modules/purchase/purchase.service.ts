@@ -1,93 +1,63 @@
-import crypto from 'node:crypto';
-import { Prisma, ProductCondition } from '@prisma/client';
+import { PaymentMethod, Prisma, ProductCondition } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import {
   AppError,
   buildPaginationMeta,
-  normalizeSerial,
+  computeSaleStatus,
   parsePagination,
   roundMoney,
 } from '../../utils/index.js';
 
 type TPurchaseItemInput = {
   productId: string;
-  isSerialized?: boolean;
-  serialNumber?: string;
-  quantity?: number;
+  quantity: number;
   condition?: ProductCondition;
   purchasePrice: number;
-  warrantyDays?: number;
 };
 
 type TCreatePurchaseInput = {
   supplierId: string;
   invoiceNumber?: string;
+  paidAmount?: number;
+  paymentMethod?: PaymentMethod;
   purchaseDate?: string;
   notes?: string;
   items: TPurchaseItemInput[];
 };
 
-const generateBatchCode = (usedCodes: Set<string>): string => {
-  const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  let code = '';
-  do {
-    const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
-    code = `BATCH-${dateStr}-${suffix}`;
-  } while (usedCodes.has(code));
-  return code;
-};
-
 const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => {
-  const usedSerials = new Set<string>();
   const normalizedItems = payload.items.map((item) => {
-    const isSerialized = item.isSerialized ?? true;
+    const quantity = item.quantity;
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      throw new AppError(400, 'Quantity must be an integer >= 1');
+    }
     const purchasePrice = roundMoney(item.purchasePrice);
-
-    let serialNumber: string;
-    let quantity: number;
-
-    if (isSerialized) {
-      if (!item.serialNumber || item.serialNumber.trim().length < 2) {
-        throw new AppError(400, 'Serial number is required for serialized inventory items');
-      }
-      serialNumber = normalizeSerial(item.serialNumber);
-      quantity = 1;
-    } else {
-      quantity = item.quantity ?? 1;
-      if (!Number.isInteger(quantity) || quantity < 1) {
-        throw new AppError(400, 'Quantity must be an integer >= 1 for batch inventory items');
-      }
-      serialNumber =
-        item.serialNumber && item.serialNumber.trim().length > 0
-          ? normalizeSerial(item.serialNumber)
-          : generateBatchCode(usedSerials);
+    if (purchasePrice <= 0) {
+      throw new AppError(400, 'Purchase price must be greater than 0');
     }
-
-    if (usedSerials.has(serialNumber)) {
-      throw new AppError(400, `Duplicate serial/batch code in purchase list: ${serialNumber}`);
-    }
-    usedSerials.add(serialNumber);
 
     return {
       productId: item.productId,
-      isSerialized,
-      serialNumber,
       quantity,
       condition: item.condition || 'NEW',
       purchasePrice,
       lineTotal: roundMoney(purchasePrice * quantity),
-      warrantyDays: item.warrantyDays,
     };
   });
 
-  const serials = normalizedItems.map((item) => item.serialNumber);
   const totalAmount = roundMoney(normalizedItems.reduce((sum, item) => sum + item.lineTotal, 0));
+  const paidAmount = roundMoney(payload.paidAmount ?? 0);
+  if (paidAmount < 0 || paidAmount > totalAmount) {
+    throw new AppError(400, 'Paid amount cannot be negative or exceed total purchase amount');
+  }
+  const dueAmount = roundMoney(totalAmount - paidAmount);
+  const status = computeSaleStatus(totalAmount, paidAmount);
 
   return prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
       const uniqueProductIds = [...new Set(normalizedItems.map((i) => i.productId))];
 
-      const [supplier, existingProducts, existingSerials] = await Promise.all([
+      const [supplier, existingProducts] = await Promise.all([
         tx.supplier.findUnique({
           where: { id: payload.supplierId },
           select: { id: true, name: true, phone: true },
@@ -95,10 +65,6 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
         tx.product.findMany({
           where: { id: { in: uniqueProductIds } },
           select: { id: true },
-        }),
-        tx.inventoryItem.findMany({
-          where: { serialNumber: { in: serials } },
-          select: { serialNumber: true },
         }),
       ]);
 
@@ -108,18 +74,15 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
       if (existingProducts.length !== uniqueProductIds.length) {
         throw new AppError(404, 'One or more products in the purchase list were not found');
       }
-      if (existingSerials.length > 0) {
-        throw new AppError(
-          409,
-          `Serial/batch code(s) already exist in inventory: ${existingSerials.map((s) => s.serialNumber).join(', ')}`,
-        );
-      }
 
       const purchase = await tx.purchase.create({
         data: {
           supplierId: payload.supplierId,
           invoiceNumber: payload.invoiceNumber?.trim(),
           totalAmount,
+          paidAmount,
+          dueAmount,
+          status,
           purchaseDate: payload.purchaseDate ? new Date(payload.purchaseDate) : new Date(),
           notes: payload.notes,
           createdById: userId,
@@ -129,6 +92,9 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
           invoiceNumber: true,
           supplierId: true,
           totalAmount: true,
+          paidAmount: true,
+          dueAmount: true,
+          status: true,
           purchaseDate: true,
           notes: true,
           createdById: true,
@@ -136,24 +102,35 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
         },
       });
 
-      const createdItems = await tx.inventoryItem.createMany({
-        data: normalizedItems.map((item) => ({
-          purchaseId: purchase.id,
-          productId: item.productId,
-          isSerialized: item.isSerialized,
-          serialNumber: item.serialNumber,
-          quantity: item.quantity,
-          condition: item.condition,
-          status: 'AVAILABLE',
-          purchasePrice: item.purchasePrice,
-          warrantyDays: item.warrantyDays,
-        })),
-      });
+      const [createdItems, initialPayment] = await Promise.all([
+        tx.inventoryItem.createMany({
+          data: normalizedItems.map((item) => ({
+            purchaseId: purchase.id,
+            productId: item.productId,
+            quantity: item.quantity,
+            condition: item.condition,
+            status: 'AVAILABLE',
+            purchasePrice: item.purchasePrice,
+          })),
+        }),
+        paidAmount > 0
+          ? tx.supplierPayment.create({
+              data: {
+                supplierId: payload.supplierId,
+                purchaseId: purchase.id,
+                amount: paidAmount,
+                paymentMethod: payload.paymentMethod || 'CASH',
+                notes: 'Initial payment at time of purchase',
+              },
+            })
+          : Promise.resolve(null),
+      ]);
 
       return {
         ...purchase,
         supplier,
         itemsCount: createdItems.count,
+        payments: initialPayment ? [initialPayment] : [],
       };
     },
     { maxWait: 10000, timeout: 20000 },
@@ -162,6 +139,7 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
 
 const getAllPurchases = async (query: {
   supplierId?: string;
+  dueOnly?: string;
   startDate?: string;
   endDate?: string;
   page?: string;
@@ -171,6 +149,7 @@ const getAllPurchases = async (query: {
 
   const where: Prisma.PurchaseWhereInput = {
     ...(query.supplierId && { supplierId: query.supplierId }),
+    ...(query.dueOnly === 'true' && { dueAmount: { gt: 0 } }),
     ...(query.startDate || query.endDate
       ? {
           purchaseDate: {
@@ -191,6 +170,9 @@ const getAllPurchases = async (query: {
         invoiceNumber: true,
         supplierId: true,
         totalAmount: true,
+        paidAmount: true,
+        dueAmount: true,
+        status: true,
         purchaseDate: true,
         createdAt: true,
         supplier: { select: { id: true, name: true, phone: true } },
@@ -213,6 +195,9 @@ const getPurchaseById = async (id: string) => {
       invoiceNumber: true,
       supplierId: true,
       totalAmount: true,
+      paidAmount: true,
+      dueAmount: true,
+      status: true,
       purchaseDate: true,
       notes: true,
       createdById: true,
@@ -223,17 +208,15 @@ const getPurchaseById = async (id: string) => {
         select: {
           id: true,
           productId: true,
-          isSerialized: true,
-          serialNumber: true,
           quantity: true,
           condition: true,
           status: true,
           purchasePrice: true,
-          warrantyDays: true,
           createdAt: true,
           product: { select: { id: true, name: true, category: true, brand: true } },
         },
       },
+      payments: { orderBy: { paymentDate: 'desc' } },
     },
   });
 

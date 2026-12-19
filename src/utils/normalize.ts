@@ -1,9 +1,4 @@
 /**
- * Normalize serial numbers consistently for storage and lookup.
- */
-export const normalizeSerial = (serial: string): string => serial.trim().toUpperCase();
-
-/**
  * Normalize phone numbers by stripping spaces, dashes, and parentheses,
  * and unifying common Bangladesh prefixes (+880 / 880 -> 0) so
  * equivalent numbers cannot create duplicate contacts.

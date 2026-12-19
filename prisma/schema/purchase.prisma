@@ -1,17 +1,22 @@
 model Purchase {
-  id            String   @id @default(uuid())
-  invoiceNumber String?  // Supplier's invoice no (optional)
+  id            String     @id @default(uuid())
+  invoiceNumber String?    // Supplier's invoice no (optional)
   supplierId    String
-  supplier      Supplier @relation(fields: [supplierId], references: [id])
-  totalAmount   Decimal  @db.Decimal(12, 2)
-  purchaseDate  DateTime @default(now())
+  supplier      Supplier   @relation(fields: [supplierId], references: [id])
+  totalAmount   Decimal    @db.Decimal(12, 2)
+  paidAmount    Decimal    @default(0) @db.Decimal(12, 2)
+  dueAmount     Decimal    @default(0) @db.Decimal(12, 2) // totalAmount - paidAmount
+  status        SaleStatus @default(UNPAID)
+  purchaseDate  DateTime   @default(now())
   notes         String?
   createdById   String
-  createdBy     User     @relation(fields: [createdById], references: [id])
-  createdAt     DateTime @default(now())
+  createdBy     User       @relation(fields: [createdById], references: [id])
+  createdAt     DateTime   @default(now())
 
-  items InventoryItem[]
+  items    InventoryItem[]
+  payments SupplierPayment[]
 
   @@index([supplierId, purchaseDate])
+  @@index([dueAmount])
   @@index([purchaseDate])
 }

@@ -5,6 +5,7 @@ import {
   buildPaginationMeta,
   normalizePhone,
   parsePagination,
+  roundMoney,
 } from '../../utils/index.js';
 
 const createSupplier = async (payload: {
@@ -42,7 +43,7 @@ const getAllSuppliers = async (query: { search?: string; page?: string; limit?: 
       }
     : {};
 
-  const [data, total] = await Promise.all([
+  const [suppliers, total] = await Promise.all([
     prisma.supplier.findMany({
       where,
       skip,
@@ -60,16 +61,85 @@ const getAllSuppliers = async (query: { search?: string; page?: string; limit?: 
     prisma.supplier.count({ where }),
   ]);
 
+  const supplierIds = suppliers.map((s) => s.id);
+  const purchaseGroups = supplierIds.length
+    ? await prisma.purchase.groupBy({
+        by: ['supplierId'],
+        where: { supplierId: { in: supplierIds } },
+        _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
+      })
+    : [];
+
+  const totalsMap = new Map(
+    purchaseGroups.map((g) => [
+      g.supplierId,
+      {
+        totalPurchased: roundMoney(g._sum.totalAmount ?? 0),
+        totalPaid: roundMoney(g._sum.paidAmount ?? 0),
+        totalDue: roundMoney(g._sum.dueAmount ?? 0),
+      },
+    ]),
+  );
+
+  const data = suppliers.map((supplier) => {
+    const totals = totalsMap.get(supplier.id) ?? {
+      totalPurchased: 0,
+      totalPaid: 0,
+      totalDue: 0,
+    };
+    return { ...supplier, ...totals };
+  });
+
   return { data, meta: buildPaginationMeta(page, limit, total) };
 };
 
 const getSupplierById = async (id: string) => {
-  const supplier = await prisma.supplier.findUnique({
-    where: { id },
-    include: { purchases: { orderBy: { purchaseDate: 'desc' }, take: 10 } },
-  });
+  const [supplier, agg] = await Promise.all([
+    prisma.supplier.findUnique({
+      where: { id },
+      include: {
+        purchases: {
+          orderBy: { purchaseDate: 'desc' },
+          take: 20,
+          select: {
+            id: true,
+            invoiceNumber: true,
+            totalAmount: true,
+            paidAmount: true,
+            dueAmount: true,
+            status: true,
+            purchaseDate: true,
+            notes: true,
+          },
+        },
+        payments: {
+          orderBy: { paymentDate: 'desc' },
+          take: 20,
+          select: {
+            id: true,
+            purchaseId: true,
+            amount: true,
+            paymentMethod: true,
+            paymentDate: true,
+            notes: true,
+          },
+        },
+      },
+    }),
+    prisma.purchase.aggregate({
+      where: { supplierId: id },
+      _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
+    }),
+  ]);
+
   if (!supplier) throw new AppError(404, 'Supplier not found');
-  return supplier;
+
+  return {
+    ...supplier,
+    totalPurchased: roundMoney(agg._sum.totalAmount ?? 0),
+    totalPaid: roundMoney(agg._sum.paidAmount ?? 0),
+    totalDue: roundMoney(agg._sum.dueAmount ?? 0),
+  };
 };
 
 const updateSupplier = async (
@@ -105,11 +175,15 @@ const deleteSupplier = async (id: string) => {
   const existing = await prisma.supplier.findUnique({ where: { id }, select: { id: true } });
   if (!existing) throw new AppError(404, 'Supplier not found');
 
-  const purchaseCount = await prisma.purchase.count({ where: { supplierId: id } });
-  if (purchaseCount > 0) {
+  const [purchaseCount, paymentCount] = await Promise.all([
+    prisma.purchase.count({ where: { supplierId: id } }),
+    prisma.supplierPayment.count({ where: { supplierId: id } }),
+  ]);
+
+  if (purchaseCount > 0 || paymentCount > 0) {
     throw new AppError(
       400,
-      `Cannot delete supplier: ${purchaseCount} purchase record(s) are linked to this supplier`,
+      `Cannot delete supplier: ${purchaseCount} purchase(s) and ${paymentCount} payment(s) are linked to this supplier`,
     );
   }
 

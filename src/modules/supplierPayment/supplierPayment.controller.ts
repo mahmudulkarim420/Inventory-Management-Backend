@@ -1,0 +1,34 @@
+import { Request, Response } from 'express';
+import { catchAsync, sendResponse } from '../../utils/index.js';
+import { SupplierPaymentService } from './supplierPayment.service.js';
+
+const create = catchAsync(async (req: Request, res: Response) => {
+  const result = await SupplierPaymentService.recordDuePayment(req.body);
+  sendResponse(res, {
+    statusCode: 201,
+    success: true,
+    message: 'Supplier payment recorded successfully',
+    data: result,
+  });
+});
+
+const getAll = catchAsync(async (req: Request, res: Response) => {
+  const result = await SupplierPaymentService.getAllSupplierPayments(
+    req.query as {
+      supplierId?: string;
+      purchaseId?: string;
+      search?: string;
+      page?: string;
+      limit?: string;
+    },
+  );
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Supplier payments retrieved successfully',
+    meta: result.meta,
+    data: result.data,
+  });
+});
+
+export const SupplierPaymentController = { create, getAll };

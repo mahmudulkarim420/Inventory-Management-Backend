@@ -8,4 +8,5 @@ model Supplier {
   updatedAt DateTime @updatedAt
 
   purchases Purchase[]
+  payments  SupplierPayment[]
 }

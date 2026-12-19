@@ -16,6 +16,7 @@ const getAll = catchAsync(async (req: Request, res: Response) => {
   const result = await PurchaseService.getAllPurchases(
     req.query as {
       supplierId?: string;
+      dueOnly?: string;
       startDate?: string;
       endDate?: string;
       page?: string;

@@ -66,8 +66,9 @@ async function runE2EAudit() {
   let createdSupplierId = '';
   let createdCustomerId = '';
   let createdSaleId = '';
-  let newSerialNumber = `SN-RAM-NEW-${ts}`;
-  let usedSerialNumber = `SN-RAM-USD-${ts}`;
+  let createdPurchaseId = '';
+  let newStockItemId = '';
+  let usedStockItemId = '';
 
   // ----------------------------------------------------
   // TEST 1: Health & 404 Verification
@@ -169,9 +170,9 @@ async function runE2EAudit() {
   }
 
   // ----------------------------------------------------
-  // TEST 5: Purchase with NEW & USED Units & Serial Numbers
+  // TEST 5: Purchase with NEW & USED Quantity Stock & Supplier Due
   // ----------------------------------------------------
-  console.log(`\n${colors.bold}--- [TEST 5] Purchase with Multi-Condition Serial Tracking ---${colors.reset}`);
+  console.log(`\n${colors.bold}--- [TEST 5] Purchase with Quantity Stock & Supplier Due Tracking ---${colors.reset}`);
   {
     const purchaseRes = await api('/api/v1/purchases', {
       method: 'POST',
@@ -179,65 +180,76 @@ async function runE2EAudit() {
       body: {
         supplierId: createdSupplierId,
         invoiceNumber: `SUP-INV-${ts}`,
+        paidAmount: 10000,
+        paymentMethod: 'BANK',
         notes: 'Stock procurement for Q4',
         items: [
           {
             productId: createdProductId,
-            serialNumber: newSerialNumber,
+            quantity: 2,
             condition: 'NEW',
             purchasePrice: 12000,
-            warrantyDays: 1095, // 3 years
           },
           {
             productId: createdProductId,
-            serialNumber: usedSerialNumber,
+            quantity: 1,
             condition: 'USED',
             purchasePrice: 8000,
-            warrantyDays: 90, // 3 months
           },
         ],
       },
     });
-    assert(purchaseRes.status === 201 && purchaseRes.data.success, 'POST /api/v1/purchases creates atomic purchase with 2 serial items', JSON.stringify(purchaseRes.data));
+    assert(purchaseRes.status === 201 && purchaseRes.data.success, 'POST /api/v1/purchases creates atomic purchase with quantity items', JSON.stringify(purchaseRes.data));
+    createdPurchaseId = purchaseRes.data.data.id;
     const totalPurchaseCost = purchaseRes.data.data.totalAmount;
-    assert(Number(totalPurchaseCost) === 20000, `Total purchase cost equals sum of units: expected 20000, got ${totalPurchaseCost}`);
+    assert(Number(totalPurchaseCost) === 32000, `Total purchase cost equals sum of (price*qty): expected 32000, got ${totalPurchaseCost}`);
+    assert(Number(purchaseRes.data.data.dueAmount) === 22000, `Initial purchase dueAmount = 22000 (actual: ${purchaseRes.data.data.dueAmount})`);
+    assert(purchaseRes.data.data.status === 'PARTIAL', `Initial purchase status = PARTIAL (actual: ${purchaseRes.data.data.status})`);
+
+    // Settle partial supplier due (12000 -> remaining 10000)
+    const supPayRes = await api('/api/v1/supplier-payments', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        purchaseId: createdPurchaseId,
+        amount: 12000,
+        paymentMethod: 'CASH',
+        notes: 'Supplier installment payment',
+      },
+    });
+    assert(supPayRes.status === 201 && supPayRes.data.success, 'POST /api/v1/supplier-payments records supplier due payment', JSON.stringify(supPayRes.data));
+    assert(Number(supPayRes.data.data.updatedPurchase.dueAmount) === 10000, `Updated purchase dueAmount = 10000 (actual: ${supPayRes.data.data.updatedPurchase.dueAmount})`);
+
+    // Overpayment check
+    const supOverpay = await api('/api/v1/supplier-payments', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        purchaseId: createdPurchaseId,
+        amount: 15000,
+        paymentMethod: 'CASH',
+      },
+    });
+    assert(supOverpay.status === 400, 'Supplier payment exceeding remaining due fails with 400 Bad Request', supOverpay.data.message);
 
     // Verify Inventory Filtering: condition=NEW
     const invNew = await api(`/api/v1/inventory?condition=NEW&productId=${createdProductId}`, { token: ownerToken });
-    const foundNew = invNew.data.data.some((i) => i.serialNumber === newSerialNumber && i.condition === 'NEW');
-    assert(foundNew, 'GET /api/v1/inventory?condition=NEW correctly filters NEW serial item');
+    const newEntry = invNew.data.data.find((i) => i.condition === 'NEW');
+    assert(Boolean(newEntry && newEntry.quantity === 2), 'GET /api/v1/inventory?condition=NEW returns quantity=2 entry');
+    newStockItemId = newEntry?.id || '';
 
     // Verify Inventory Filtering: condition=USED
     const invUsed = await api(`/api/v1/inventory?condition=USED&productId=${createdProductId}`, { token: ownerToken });
-    const foundUsed = invUsed.data.data.some((i) => i.serialNumber === usedSerialNumber && i.condition === 'USED');
-    assert(foundUsed, 'GET /api/v1/inventory?condition=USED correctly filters USED serial item');
-
-    // Verify Inventory Filtering: status=AVAILABLE
-    const invAvail = await api(`/api/v1/inventory?status=AVAILABLE&productId=${createdProductId}`, { token: ownerToken });
-    const bothAvail = invAvail.data.data.filter((i) => i.serialNumber === newSerialNumber || i.serialNumber === usedSerialNumber);
-    assert(bothAvail.length === 2 && bothAvail.every((i) => i.status === 'AVAILABLE'), 'Both units verified with status=AVAILABLE');
-
-    // Verify Single Serial Lookup
-    const serialLookup = await api(`/api/v1/inventory/serial/${newSerialNumber}`, { token: ownerToken });
-    assert(
-      serialLookup.status === 200 && serialLookup.data.data.serialNumber === newSerialNumber,
-      `GET /api/v1/inventory/serial/:serialNumber returns accurate details for ${newSerialNumber}`,
-      JSON.stringify(serialLookup.data.data)
-    );
+    const usedEntry = invUsed.data.data.find((i) => i.condition === 'USED');
+    assert(Boolean(usedEntry && usedEntry.quantity === 1), 'GET /api/v1/inventory?condition=USED returns quantity=1 entry');
+    usedStockItemId = usedEntry?.id || '';
   }
 
   // ----------------------------------------------------
-  // TEST 6: Sale with Discount, Due & Duplicate Serial Prevention
+  // TEST 6: Sale with Discount, Due & Atomic Quantity Deduction
   // ----------------------------------------------------
-  console.log(`\n${colors.bold}--- [TEST 6] Sale, Invoice Creation, Due Calculation & Serial Locking ---${colors.reset}`);
+  console.log(`\n${colors.bold}--- [TEST 6] Sale, Invoice Creation, Due Calculation & Quantity Deduction ---${colors.reset}`);
   {
-    // Selling the NEW unit:
-    // unitCost = 12000
-    // salePrice = 15000
-    // discount = 1000
-    // totalAmount = 14000
-    // paidAmount = 10000
-    // dueAmount = 4000
     const saleRes = await api('/api/v1/sales', {
       method: 'POST',
       token: ownerToken,
@@ -249,7 +261,8 @@ async function runE2EAudit() {
         notes: 'Sold to Prem Gaming Cafe with 1000tk loyalty discount',
         items: [
           {
-            serialNumber: newSerialNumber,
+            inventoryItemId: newStockItemId,
+            quantity: 1,
             salePrice: 15000,
           },
         ],
@@ -265,21 +278,17 @@ async function runE2EAudit() {
     assert(Number(sale.paidAmount) === 10000, `Invoice paidAmount = 10000 (actual: ${sale.paidAmount})`);
     assert(Number(sale.dueAmount) === 4000, `Invoice dueAmount = 4000 (actual: ${sale.dueAmount})`);
 
-    // Verify unit status transitioned to SOLD
-    const lookupSold = await api(`/api/v1/inventory/serial/${newSerialNumber}`, { token: ownerToken });
-    assert(lookupSold.data.data.status === 'SOLD', `Sold item status transitioned from AVAILABLE to SOLD (actual: ${lookupSold.data.data.status})`);
-
-    // ATTEMPT TO SELL THE SAME SERIAL NUMBER AGAIN -> EXPECT 400
-    const duplicateSale = await api('/api/v1/sales', {
+    // Attempting to sell more than remaining stock (1 left) fails with 400
+    const oversell = await api('/api/v1/sales', {
       method: 'POST',
       token: ownerToken,
       body: {
         customerId: createdCustomerId,
-        paidAmount: 15000,
-        items: [{ serialNumber: newSerialNumber, salePrice: 15000 }],
+        paidAmount: 0,
+        items: [{ inventoryItemId: newStockItemId, quantity: 5, salePrice: 15000 }],
       },
     });
-    assert(duplicateSale.status === 400, 'Attempt to sell already SOLD serial number fails with 400 Bad Request', duplicateSale.data.message);
+    assert(oversell.status === 400, 'Attempt to oversell beyond available quantity fails with 400 Bad Request', oversell.data.message);
   }
 
   // ----------------------------------------------------

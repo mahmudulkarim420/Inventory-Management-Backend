@@ -19,7 +19,7 @@ const getDashboardSummary = async () => {
       _count: { id: true },
     }),
     prisma.purchase.aggregate({
-      _sum: { totalAmount: true },
+      _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
       _count: { id: true },
     }),
     prisma.expense.aggregate({
@@ -55,6 +55,8 @@ const getDashboardSummary = async () => {
     purchases: {
       totalPurchases: purchasesAgg._count.id,
       totalPurchaseCost: roundMoney(purchasesAgg._sum.totalAmount || 0),
+      totalSupplierPaid: roundMoney(purchasesAgg._sum.paidAmount || 0),
+      totalSupplierDue: roundMoney(purchasesAgg._sum.dueAmount || 0),
     },
     stock: {
       totalAvailableUnits: newUnits + usedUnits,

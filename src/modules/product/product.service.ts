@@ -118,13 +118,10 @@ const getProductById = async (id: string) => {
         where: { status: 'AVAILABLE' },
         select: {
           id: true,
-          isSerialized: true,
-          serialNumber: true,
           quantity: true,
           condition: true,
           status: true,
           purchasePrice: true,
-          warrantyDays: true,
           createdAt: true,
         },
         orderBy: { createdAt: 'desc' },

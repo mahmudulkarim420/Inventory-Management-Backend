@@ -7,6 +7,7 @@ import { PurchaseRoutes } from '../modules/purchase/purchase.route.js';
 import { InventoryRoutes } from '../modules/inventory/inventory.route.js';
 import { SaleRoutes } from '../modules/sale/sale.route.js';
 import { PaymentRoutes } from '../modules/payment/payment.route.js';
+import { SupplierPaymentRoutes } from '../modules/supplierPayment/supplierPayment.route.js';
 import { ExpenseRoutes } from '../modules/expense/expense.route.js';
 import { ReportRoutes } from '../modules/report/report.route.js';
 
@@ -44,6 +45,10 @@ const moduleRoutes = [
   {
     path: '/payments',
     route: PaymentRoutes,
+  },
+  {
+    path: '/supplier-payments',
+    route: SupplierPaymentRoutes,
   },
   {
     path: '/expenses',
