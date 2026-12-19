@@ -4,6 +4,7 @@ model Product {
   category    String   // e.g. "SSD", "RAM", "Motherboard", "Processor"
   brand       String?
   model       String?
+  unit        UnitType @default(PCS)
   description String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt

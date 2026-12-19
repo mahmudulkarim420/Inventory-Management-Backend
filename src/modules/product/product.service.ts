@@ -1,18 +1,20 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, UnitType } from '@prisma/client';
 import prisma from '../../config/prisma.js';
-import { AppError, buildPaginationMeta, parsePagination } from '../../utils/index.js';
+import { AppError, buildPaginationMeta, parsePagination, roundQty } from '../../utils/index.js';
 
 const createProduct = async (payload: {
   name: string;
   category: string;
   brand?: string;
   model?: string;
+  unit?: UnitType;
   description?: string;
 }) => {
   const name = payload.name.trim();
   const category = payload.category.trim();
   const brand = payload.brand?.trim() || null;
   const model = payload.model?.trim() || null;
+  const unit: UnitType = payload.unit ?? 'PCS';
 
   const existing = await prisma.product.findFirst({
     where: {
@@ -33,6 +35,7 @@ const createProduct = async (payload: {
       category,
       brand,
       model,
+      unit,
       description: payload.description?.trim(),
     },
   });
@@ -67,6 +70,7 @@ const getAllProducts = async (query: {
         category: true,
         brand: true,
         model: true,
+        unit: true,
         createdAt: true,
       },
       orderBy: { createdAt: 'desc' },
@@ -89,7 +93,7 @@ const getAllProducts = async (query: {
   const stockMap = new Map<string, { new: number; used: number }>();
   for (const row of stockGroups) {
     const entry = stockMap.get(row.productId) ?? { new: 0, used: 0 };
-    const qty = row._sum.quantity ?? 0;
+    const qty = roundQty(row._sum.quantity ?? 0);
     if (row.condition === 'NEW') entry.new = qty;
     else if (row.condition === 'USED') entry.used = qty;
     stockMap.set(row.productId, entry);
@@ -100,7 +104,7 @@ const getAllProducts = async (query: {
     return {
       ...product,
       stock: {
-        totalAvailable: counts.new + counts.used,
+        totalAvailable: roundQty(counts.new + counts.used),
         new: counts.new,
         used: counts.used,
       },
@@ -119,6 +123,7 @@ const getProductById = async (id: string) => {
         select: {
           id: true,
           quantity: true,
+          unit: true,
           condition: true,
           status: true,
           purchasePrice: true,
@@ -139,6 +144,7 @@ const updateProduct = async (
     category?: string;
     brand?: string;
     model?: string;
+    unit?: UnitType;
     description?: string;
   },
 ) => {
@@ -170,6 +176,7 @@ const updateProduct = async (
       ...(payload.category !== undefined && { category: payload.category.trim() }),
       ...(payload.brand !== undefined && { brand }),
       ...(payload.model !== undefined && { model }),
+      ...(payload.unit !== undefined && { unit: payload.unit }),
       ...(payload.description !== undefined && { description: payload.description.trim() }),
     },
   });

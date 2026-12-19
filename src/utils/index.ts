@@ -1,7 +1,12 @@
 import AppError from './AppError.js';
 import catchAsync from './catchAsync.js';
 import sendResponse from './sendResponse.js';
-import { roundMoney, computeSaleStatus } from './money.js';
+import {
+  roundMoney,
+  roundQty,
+  validateUnitQuantity,
+  computeSaleStatus,
+} from './money.js';
 import { normalizePhone } from './normalize.js';
 import { parsePagination, buildPaginationMeta } from './pagination.js';
 
@@ -10,6 +15,8 @@ export {
   catchAsync,
   sendResponse,
   roundMoney,
+  roundQty,
+  validateUnitQuantity,
   computeSaleStatus,
   normalizePhone,
   parsePagination,

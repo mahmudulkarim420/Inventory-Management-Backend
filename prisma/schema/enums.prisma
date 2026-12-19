@@ -26,3 +26,8 @@ enum SaleStatus {
   PARTIAL
   UNPAID
 }
+
+enum UnitType {
+  PCS
+  KG
+}

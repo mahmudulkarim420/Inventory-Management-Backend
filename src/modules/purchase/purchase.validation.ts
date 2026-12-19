@@ -2,10 +2,7 @@ import { z } from 'zod';
 
 const purchaseItemSchema = z.object({
   productId: z.string().uuid('Invalid product ID'),
-  quantity: z
-    .number()
-    .int('Quantity must be an integer')
-    .min(1, 'Quantity must be at least 1'),
+  quantity: z.number().positive('Quantity must be greater than 0'),
   condition: z.enum(['NEW', 'USED']).default('NEW'),
   purchasePrice: z.number().positive('Purchase price must be greater than 0'),
 });

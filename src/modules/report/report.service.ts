@@ -1,10 +1,10 @@
 import { Prisma, ProductCondition } from '@prisma/client';
 import prisma from '../../config/prisma.js';
-import { roundMoney } from '../../utils/index.js';
+import { roundMoney, roundQty } from '../../utils/index.js';
 
 type TStockValuationRow = {
   condition: ProductCondition;
-  totalUnits: number;
+  totalUnits: Prisma.Decimal;
   stockValuation: Prisma.Decimal;
 };
 
@@ -29,7 +29,7 @@ const getDashboardSummary = async () => {
     prisma.$queryRaw<TStockValuationRow[]>`
       SELECT
         condition,
-        COALESCE(SUM(quantity), 0)::int AS "totalUnits",
+        COALESCE(SUM(quantity), 0)::numeric(14,3) AS "totalUnits",
         COALESCE(SUM("purchasePrice" * quantity), 0)::numeric(14,2) AS "stockValuation"
       FROM "InventoryItem"
       WHERE status = 'AVAILABLE'
@@ -40,8 +40,8 @@ const getDashboardSummary = async () => {
   const newGroup = stockGroups.find((g) => g.condition === 'NEW');
   const usedGroup = stockGroups.find((g) => g.condition === 'USED');
 
-  const newUnits = Number(newGroup?.totalUnits ?? 0);
-  const usedUnits = Number(usedGroup?.totalUnits ?? 0);
+  const newUnits = roundQty(newGroup?.totalUnits ?? 0);
+  const usedUnits = roundQty(usedGroup?.totalUnits ?? 0);
   const newStockValue = roundMoney(newGroup?.stockValuation ?? 0);
   const usedStockValue = roundMoney(usedGroup?.stockValuation ?? 0);
 
@@ -59,7 +59,7 @@ const getDashboardSummary = async () => {
       totalSupplierDue: roundMoney(purchasesAgg._sum.dueAmount || 0),
     },
     stock: {
-      totalAvailableUnits: newUnits + usedUnits,
+      totalAvailableUnits: roundQty(newUnits + usedUnits),
       newUnits,
       usedUnits,
       totalStockValuation: roundMoney(newStockValue + usedStockValue),

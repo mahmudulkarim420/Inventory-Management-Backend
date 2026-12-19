@@ -3,11 +3,7 @@ import { z } from 'zod';
 const saleItemSchema = z.object({
   inventoryItemId: z.string().uuid('Invalid inventory item ID'),
   salePrice: z.number().positive('Sale price must be greater than 0'),
-  quantity: z
-    .number()
-    .int('Quantity must be an integer')
-    .min(1, 'Quantity must be at least 1')
-    .default(1),
+  quantity: z.number().positive('Quantity must be greater than 0').default(1),
 });
 
 export const createSaleSchema = z.object({

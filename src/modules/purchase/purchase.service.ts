@@ -6,6 +6,7 @@ import {
   computeSaleStatus,
   parsePagination,
   roundMoney,
+  validateUnitQuantity,
 } from '../../utils/index.js';
 
 type TPurchaseItemInput = {
@@ -26,36 +27,9 @@ type TCreatePurchaseInput = {
 };
 
 const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => {
-  const normalizedItems = payload.items.map((item) => {
-    const quantity = item.quantity;
-    if (!Number.isInteger(quantity) || quantity < 1) {
-      throw new AppError(400, 'Quantity must be an integer >= 1');
-    }
-    const purchasePrice = roundMoney(item.purchasePrice);
-    if (purchasePrice <= 0) {
-      throw new AppError(400, 'Purchase price must be greater than 0');
-    }
-
-    return {
-      productId: item.productId,
-      quantity,
-      condition: item.condition || 'NEW',
-      purchasePrice,
-      lineTotal: roundMoney(purchasePrice * quantity),
-    };
-  });
-
-  const totalAmount = roundMoney(normalizedItems.reduce((sum, item) => sum + item.lineTotal, 0));
-  const paidAmount = roundMoney(payload.paidAmount ?? 0);
-  if (paidAmount < 0 || paidAmount > totalAmount) {
-    throw new AppError(400, 'Paid amount cannot be negative or exceed total purchase amount');
-  }
-  const dueAmount = roundMoney(totalAmount - paidAmount);
-  const status = computeSaleStatus(totalAmount, paidAmount);
-
   return prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
-      const uniqueProductIds = [...new Set(normalizedItems.map((i) => i.productId))];
+      const uniqueProductIds = [...new Set(payload.items.map((i) => i.productId))];
 
       const [supplier, existingProducts] = await Promise.all([
         tx.supplier.findUnique({
@@ -64,7 +38,7 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
         }),
         tx.product.findMany({
           where: { id: { in: uniqueProductIds } },
-          select: { id: true },
+          select: { id: true, name: true, unit: true },
         }),
       ]);
 
@@ -74,6 +48,40 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
       if (existingProducts.length !== uniqueProductIds.length) {
         throw new AppError(404, 'One or more products in the purchase list were not found');
       }
+
+      const productMap = new Map(existingProducts.map((p) => [p.id, p]));
+
+      const normalizedItems = payload.items.map((item) => {
+        const product = productMap.get(item.productId)!;
+        const quantity = validateUnitQuantity(
+          item.quantity,
+          product.unit,
+          `Quantity for "${product.name}"`,
+        );
+        const purchasePrice = roundMoney(item.purchasePrice);
+        if (purchasePrice <= 0) {
+          throw new AppError(400, 'Purchase price must be greater than 0');
+        }
+
+        return {
+          productId: item.productId,
+          unit: product.unit,
+          quantity,
+          condition: item.condition || 'NEW',
+          purchasePrice,
+          lineTotal: roundMoney(purchasePrice * quantity),
+        };
+      });
+
+      const totalAmount = roundMoney(
+        normalizedItems.reduce((sum, item) => sum + item.lineTotal, 0),
+      );
+      const paidAmount = roundMoney(payload.paidAmount ?? 0);
+      if (paidAmount < 0 || paidAmount > totalAmount) {
+        throw new AppError(400, 'Paid amount cannot be negative or exceed total purchase amount');
+      }
+      const dueAmount = roundMoney(totalAmount - paidAmount);
+      const status = computeSaleStatus(totalAmount, paidAmount);
 
       const purchase = await tx.purchase.create({
         data: {
@@ -107,6 +115,7 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
           data: normalizedItems.map((item) => ({
             purchaseId: purchase.id,
             productId: item.productId,
+            unit: item.unit,
             quantity: item.quantity,
             condition: item.condition,
             status: 'AVAILABLE',
@@ -177,6 +186,13 @@ const getAllPurchases = async (query: {
         createdAt: true,
         supplier: { select: { id: true, name: true, phone: true } },
         createdBy: { select: { id: true, name: true } },
+        items: {
+          select: {
+            quantity: true,
+            unit: true,
+            product: { select: { id: true, name: true, unit: true } },
+          },
+        },
         _count: { select: { items: true } },
       },
       orderBy: { purchaseDate: 'desc' },
@@ -209,11 +225,12 @@ const getPurchaseById = async (id: string) => {
           id: true,
           productId: true,
           quantity: true,
+          unit: true,
           condition: true,
           status: true,
           purchasePrice: true,
           createdAt: true,
-          product: { select: { id: true, name: true, category: true, brand: true } },
+          product: { select: { id: true, name: true, category: true, brand: true, unit: true } },
         },
       },
       payments: { orderBy: { paymentDate: 'desc' } },

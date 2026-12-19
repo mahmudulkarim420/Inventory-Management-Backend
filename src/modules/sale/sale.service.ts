@@ -1,4 +1,4 @@
-import { ItemStatus, PaymentMethod, Prisma } from '@prisma/client';
+import { ItemStatus, PaymentMethod, Prisma, UnitType } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import {
   AppError,
@@ -6,6 +6,8 @@ import {
   computeSaleStatus,
   parsePagination,
   roundMoney,
+  roundQty,
+  validateUnitQuantity,
 } from '../../utils/index.js';
 
 type TSaleItemInput = {
@@ -27,7 +29,8 @@ type TCreateSaleInput = {
 type TLockedInventoryRow = {
   id: string;
   productId: string;
-  quantity: number;
+  unit: UnitType;
+  quantity: Prisma.Decimal;
   status: ItemStatus;
   purchasePrice: Prisma.Decimal;
 };
@@ -52,12 +55,8 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
   const seenIds = new Set<string>();
   const normalizedLines = payload.items.map((item) => {
     const inventoryItemId = item.inventoryItemId.trim();
-    const quantity = item.quantity ?? 1;
     const salePrice = roundMoney(item.salePrice);
 
-    if (!Number.isInteger(quantity) || quantity < 1) {
-      throw new AppError(400, 'Quantity must be an integer >= 1');
-    }
     if (seenIds.has(inventoryItemId)) {
       throw new AppError(400, 'Duplicate inventory items found in the sale request');
     }
@@ -65,32 +64,14 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
 
     return {
       inventoryItemId,
-      quantity,
+      rawQuantity: item.quantity ?? 1,
       salePrice,
-      lineSubtotal: roundMoney(salePrice * quantity),
     };
   });
 
-  // 2. Calculate & validate monetary totals with 2-decimal precision
-  const subTotal = roundMoney(
-    normalizedLines.reduce((sum, item) => sum + item.lineSubtotal, 0),
-  );
-  const discount = roundMoney(payload.discount ?? 0);
-  if (discount < 0 || discount > subTotal) {
-    throw new AppError(400, 'Discount cannot be negative or exceed subtotal');
-  }
-
-  const totalAmount = roundMoney(subTotal - discount);
-  const paidAmount = roundMoney(payload.paidAmount ?? 0);
-  if (paidAmount < 0 || paidAmount > totalAmount) {
-    throw new AppError(400, 'Paid amount cannot be negative or exceed total invoice amount');
-  }
-  const dueAmount = roundMoney(totalAmount - paidAmount);
-  const status = computeSaleStatus(totalAmount, paidAmount);
-
   const requestedIds = normalizedLines.map((l) => l.inventoryItemId);
 
-  // 3. Atomic Transaction: Verify customer & lock stock -> Deduct quantities -> Create Sale & SaleItems
+  // 2. Atomic Transaction: Verify customer & lock stock -> Validate unit qty -> Deduct -> Create Sale & SaleItems
   return prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
       const customer = await tx.customer.findUnique({
@@ -104,7 +85,7 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
 
       // Row-level lock on all target inventory items to prevent concurrent overselling
       const lockedRows = await tx.$queryRaw<TLockedInventoryRow[]>`
-        SELECT id, "productId", quantity, status, "purchasePrice"
+        SELECT id, "productId", unit, quantity, status, "purchasePrice"
         FROM "InventoryItem"
         WHERE id IN (${Prisma.join(requestedIds)})
         FOR UPDATE
@@ -113,6 +94,7 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
       const lockedMap = new Map(lockedRows.map((row) => [row.id, row]));
 
       const stockUpdates: Array<{ id: string; nextQty: number; nextStatus: ItemStatus }> = [];
+      let subTotal = 0;
 
       const saleItemsData = normalizedLines.map((line) => {
         const inv = lockedMap.get(line.inventoryItemId);
@@ -127,27 +109,51 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
           );
         }
 
-        if (inv.quantity < line.quantity) {
+        const requestedQty = validateUnitQuantity(
+          line.rawQuantity,
+          inv.unit,
+          `Sale quantity for stock entry ${inv.id}`,
+        );
+        const availableQty = roundQty(inv.quantity);
+
+        if (availableQty < requestedQty) {
           throw new AppError(
             400,
-            `Insufficient stock for entry ${inv.id}: requested ${line.quantity}, available ${inv.quantity}`,
+            `Insufficient stock for entry ${inv.id}: requested ${requestedQty} ${inv.unit}, available ${availableQty} ${inv.unit}`,
           );
         }
 
-        const nextQty = inv.quantity - line.quantity;
+        const nextQty = roundQty(availableQty - requestedQty);
         stockUpdates.push({
           id: inv.id,
-          nextQty,
-          nextStatus: nextQty === 0 ? 'SOLD' : 'AVAILABLE',
+          nextQty: nextQty <= 0 ? 0 : nextQty,
+          nextStatus: nextQty <= 0 ? 'SOLD' : 'AVAILABLE',
         });
+
+        const lineTotal = roundMoney(line.salePrice * requestedQty);
+        subTotal = roundMoney(subTotal + lineTotal);
 
         return {
           inventoryItemId: inv.id,
-          quantity: line.quantity,
+          unit: inv.unit,
+          quantity: requestedQty,
           unitCost: roundMoney(inv.purchasePrice),
           salePrice: line.salePrice,
         };
       });
+
+      const discount = roundMoney(payload.discount ?? 0);
+      if (discount < 0 || discount > subTotal) {
+        throw new AppError(400, 'Discount cannot be negative or exceed subtotal');
+      }
+
+      const totalAmount = roundMoney(subTotal - discount);
+      const paidAmount = roundMoney(payload.paidAmount ?? 0);
+      if (paidAmount < 0 || paidAmount > totalAmount) {
+        throw new AppError(400, 'Paid amount cannot be negative or exceed total invoice amount');
+      }
+      const dueAmount = roundMoney(totalAmount - paidAmount);
+      const status = computeSaleStatus(totalAmount, paidAmount);
 
       // Apply atomic quantity updates
       await Promise.all(
@@ -263,6 +269,13 @@ const getAllSales = async (query: {
         createdAt: true,
         customer: { select: { id: true, name: true, phone: true } },
         createdBy: { select: { id: true, name: true } },
+        items: {
+          select: {
+            quantity: true,
+            unit: true,
+            salePrice: true,
+          },
+        },
         _count: { select: { items: true } },
       },
       orderBy: { saleDate: 'desc' },
@@ -285,16 +298,25 @@ const getSaleById = async (id: string) => {
           saleId: true,
           inventoryItemId: true,
           quantity: true,
+          unit: true,
           salePrice: true,
           unitCost: true,
           inventoryItem: {
             select: {
               id: true,
+              unit: true,
               condition: true,
               status: true,
               purchasePrice: true,
               product: {
-                select: { id: true, name: true, category: true, brand: true, model: true },
+                select: {
+                  id: true,
+                  name: true,
+                  category: true,
+                  brand: true,
+                  model: true,
+                  unit: true,
+                },
               },
             },
           },
