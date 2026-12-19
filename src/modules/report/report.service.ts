@@ -11,15 +11,38 @@ type TCogsRow = {
   cogs: Prisma.Decimal;
 };
 
+const getCogsForDateRange = async (dateFilter?: { gte?: Date; lte?: Date }): Promise<number> => {
+  const saleDateConditions: Prisma.Sql[] = [];
+  if (dateFilter?.gte) {
+    saleDateConditions.push(Prisma.sql`s."saleDate" >= ${dateFilter.gte}`);
+  }
+  if (dateFilter?.lte) {
+    saleDateConditions.push(Prisma.sql`s."saleDate" <= ${dateFilter.lte}`);
+  }
+  const cogsWhereClause =
+    saleDateConditions.length > 0
+      ? Prisma.sql`WHERE ${Prisma.join(saleDateConditions, ' AND ')}`
+      : Prisma.empty;
+
+  const cogsRows = await prisma.$queryRaw<TCogsRow[]>`
+    SELECT COALESCE(SUM(si."unitCost" * si.quantity), 0)::numeric(14,2) AS cogs
+    FROM "SaleItem" si
+    INNER JOIN "Sale" s ON s.id = si."saleId"
+    ${cogsWhereClause}
+  `;
+
+  return roundMoney(cogsRows[0]?.cogs ?? 0);
+};
+
 const getDashboardSummary = async (query: { startDate?: string; endDate?: string } = {}) => {
   const dateFilter = parseDateRange(query.startDate, query.endDate);
 
-  const [salesAgg, purchasesAgg, expensesAgg, stockRows] = await Promise.all([
+  const [salesAgg, purchasesAgg, expensesAgg, cogs, stockRows] = await Promise.all([
     prisma.sale.aggregate({
       where: {
         ...(dateFilter && { saleDate: dateFilter }),
       },
-      _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
+      _sum: { subTotal: true, totalAmount: true, paidAmount: true, dueAmount: true },
       _count: { id: true },
     }),
     prisma.purchase.aggregate({
@@ -36,6 +59,7 @@ const getDashboardSummary = async (query: { startDate?: string; endDate?: string
       _sum: { amount: true },
       _count: { id: true },
     }),
+    getCogsForDateRange(dateFilter),
     prisma.$queryRaw<TStockValuationRow[]>`
       SELECT
         COALESCE(SUM(quantity), 0)::numeric(14,3) AS "totalUnits",
@@ -45,6 +69,22 @@ const getDashboardSummary = async (query: { startDate?: string; endDate?: string
     `,
   ]);
 
+  const salesCount = salesAgg._count.id;
+  const totalSales = roundMoney(salesAgg._sum.subTotal || 0);
+  const netSales = roundMoney(salesAgg._sum.totalAmount || 0);
+  const salesCollected = roundMoney(salesAgg._sum.paidAmount || 0);
+  const totalCustomerDue = roundMoney(salesAgg._sum.dueAmount || 0);
+
+  const purchaseCount = purchasesAgg._count.id;
+  const totalPurchaseCost = roundMoney(purchasesAgg._sum.totalAmount || 0);
+  const supplierPaid = roundMoney(purchasesAgg._sum.paidAmount || 0);
+  const totalSupplierDue = roundMoney(purchasesAgg._sum.dueAmount || 0);
+
+  const totalExpenses = roundMoney(expensesAgg._sum.amount || 0);
+  const grossProfit = roundMoney(netSales - cogs);
+  const netProfit = roundMoney(grossProfit - totalExpenses);
+  const netCashPosition = roundMoney(salesCollected - supplierPaid - totalExpenses);
+
   const totalAvailableUnits = roundQty(stockRows[0]?.totalUnits ?? 0);
   const totalStockValuation = roundMoney(stockRows[0]?.stockValuation ?? 0);
 
@@ -53,17 +93,46 @@ const getDashboardSummary = async (query: { startDate?: string; endDate?: string
       startDate: query.startDate || 'ALL_TIME',
       endDate: query.endDate || 'PRESENT',
     },
+    // Flat at-a-glance Profit/Loss & Cashflow summary
+    totalPurchaseCost,
+    purchaseCount,
+    totalSales,
+    netSales,
+    salesCount,
+    cogs,
+    grossProfit,
+    totalExpenses,
+    netProfit,
+    totalCustomerDue,
+    totalSupplierDue,
+    salesCollected,
+    supplierPaid,
+    netCashPosition,
+    // Grouped breakdown (preserved for existing dashboard cards)
     sales: {
-      totalInvoices: salesAgg._count.id,
-      totalRevenue: roundMoney(salesAgg._sum.totalAmount || 0),
-      totalCollected: roundMoney(salesAgg._sum.paidAmount || 0),
-      totalCustomerDue: roundMoney(salesAgg._sum.dueAmount || 0),
+      totalInvoices: salesCount,
+      totalRevenue: netSales,
+      totalCollected: salesCollected,
+      totalCustomerDue,
     },
     purchases: {
-      totalPurchases: purchasesAgg._count.id,
-      totalPurchaseCost: roundMoney(purchasesAgg._sum.totalAmount || 0),
-      totalSupplierPaid: roundMoney(purchasesAgg._sum.paidAmount || 0),
-      totalSupplierDue: roundMoney(purchasesAgg._sum.dueAmount || 0),
+      totalPurchases: purchaseCount,
+      totalPurchaseCost,
+      totalSupplierPaid: supplierPaid,
+      totalSupplierDue,
+    },
+    profitLoss: {
+      netSales,
+      cogs,
+      grossProfit,
+      totalExpenses,
+      netProfit,
+    },
+    cashflow: {
+      salesCollected,
+      supplierPaid,
+      totalExpenses,
+      netCashPosition,
     },
     stock: {
       totalAvailableUnits,
@@ -71,7 +140,7 @@ const getDashboardSummary = async (query: { startDate?: string; endDate?: string
     },
     expenses: {
       totalExpenseEntries: expensesAgg._count.id,
-      totalExpenses: roundMoney(expensesAgg._sum.amount || 0),
+      totalExpenses,
     },
   };
 };
@@ -79,19 +148,7 @@ const getDashboardSummary = async (query: { startDate?: string; endDate?: string
 const getProfitLossReport = async (query: { startDate?: string; endDate?: string }) => {
   const dateFilter = parseDateRange(query.startDate, query.endDate);
 
-  const saleDateConditions: Prisma.Sql[] = [];
-  if (dateFilter?.gte) {
-    saleDateConditions.push(Prisma.sql`s."saleDate" >= ${dateFilter.gte}`);
-  }
-  if (dateFilter?.lte) {
-    saleDateConditions.push(Prisma.sql`s."saleDate" <= ${dateFilter.lte}`);
-  }
-  const cogsWhereClause =
-    saleDateConditions.length > 0
-      ? Prisma.sql`WHERE ${Prisma.join(saleDateConditions, ' AND ')}`
-      : Prisma.empty;
-
-  const [salesAgg, cogsRows, expensesAgg] = await Promise.all([
+  const [salesAgg, costOfGoodsSold, expensesAgg] = await Promise.all([
     prisma.sale.aggregate({
       where: {
         ...(dateFilter && { saleDate: dateFilter }),
@@ -102,12 +159,7 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
       },
       _count: { id: true },
     }),
-    prisma.$queryRaw<TCogsRow[]>`
-      SELECT COALESCE(SUM(si."unitCost" * si.quantity), 0)::numeric(14,2) AS cogs
-      FROM "SaleItem" si
-      INNER JOIN "Sale" s ON s.id = si."saleId"
-      ${cogsWhereClause}
-    `,
+    getCogsForDateRange(dateFilter),
     prisma.expense.aggregate({
       where: {
         ...(dateFilter && { expenseDate: dateFilter }),
@@ -118,7 +170,6 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
 
   const totalGrossSales = roundMoney(salesAgg._sum.subTotal || 0);
   const netSales = roundMoney(salesAgg._sum.totalAmount || 0);
-  const costOfGoodsSold = roundMoney(cogsRows[0]?.cogs ?? 0);
   const grossProfit = roundMoney(netSales - costOfGoodsSold);
   const totalExpenses = roundMoney(expensesAgg._sum.amount || 0);
   const netProfit = roundMoney(grossProfit - totalExpenses);
