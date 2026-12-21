@@ -56,6 +56,7 @@ const getAllSuppliers = async (query: { search?: string; page?: string; limit?: 
         email: true,
         address: true,
         createdAt: true,
+        _count: { select: { purchases: true } },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
@@ -68,6 +69,7 @@ const getAllSuppliers = async (query: { search?: string; page?: string; limit?: 
         by: ['supplierId'],
         where: { supplierId: { in: supplierIds } },
         _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
+        _count: { id: true },
       })
     : [];
 
@@ -75,6 +77,7 @@ const getAllSuppliers = async (query: { search?: string; page?: string; limit?: 
     purchaseGroups.map((g) => [
       g.supplierId,
       {
+        totalBills: g._count.id,
         totalPurchased: roundMoney(g._sum.totalAmount ?? 0),
         totalPaid: roundMoney(g._sum.paidAmount ?? 0),
         totalDue: roundMoney(g._sum.dueAmount ?? 0),
@@ -84,6 +87,7 @@ const getAllSuppliers = async (query: { search?: string; page?: string; limit?: 
 
   const data = suppliers.map((supplier) => {
     const totals = totalsMap.get(supplier.id) ?? {
+      totalBills: 0,
       totalPurchased: 0,
       totalPaid: 0,
       totalDue: 0,

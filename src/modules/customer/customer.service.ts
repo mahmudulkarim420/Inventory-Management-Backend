@@ -56,6 +56,7 @@ const getAllCustomers = async (query: { search?: string; page?: string; limit?: 
         email: true,
         address: true,
         createdAt: true,
+        _count: { select: { sales: true } },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
@@ -67,7 +68,8 @@ const getAllCustomers = async (query: { search?: string; page?: string; limit?: 
     ? await prisma.sale.groupBy({
         by: ['customerId'],
         where: { customerId: { in: customerIds } },
-        _sum: { totalAmount: true, dueAmount: true },
+        _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
+        _count: { id: true },
       })
     : [];
 
@@ -75,14 +77,23 @@ const getAllCustomers = async (query: { search?: string; page?: string; limit?: 
     salesGroups.map((g) => [
       g.customerId,
       {
+        totalBills: g._count.id,
         totalPurchased: roundMoney(g._sum.totalAmount ?? 0),
+        totalSales: roundMoney(g._sum.totalAmount ?? 0),
+        totalPaid: roundMoney(g._sum.paidAmount ?? 0),
         totalDue: roundMoney(g._sum.dueAmount ?? 0),
       },
     ]),
   );
 
   const data = customers.map((customer) => {
-    const totals = totalsMap.get(customer.id) ?? { totalPurchased: 0, totalDue: 0 };
+    const totals = totalsMap.get(customer.id) ?? {
+      totalBills: 0,
+      totalPurchased: 0,
+      totalSales: 0,
+      totalPaid: 0,
+      totalDue: 0,
+    };
     return { ...customer, ...totals };
   });
 

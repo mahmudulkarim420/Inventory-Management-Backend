@@ -33,4 +33,14 @@ const getAll = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
-export const SupplierPaymentController = { create, getAll };
+const createBulk = catchAsync(async (req: Request, res: Response) => {
+  const result = await SupplierPaymentService.recordBulkDuePayment(req.body);
+  sendResponse(res, {
+    statusCode: 201,
+    success: true,
+    message: 'Bulk supplier payment allocated successfully',
+    data: result,
+  });
+});
+
+export const SupplierPaymentController = { create, createBulk, getAll };

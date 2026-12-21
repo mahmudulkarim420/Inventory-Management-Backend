@@ -147,4 +147,129 @@ const getAllPayments = async (query: {
   return { data, meta: buildPaginationMeta(page, limit, total) };
 };
 
-export const PaymentService = { recordDuePayment, getAllPayments };
+type TCreateBulkPaymentInput = {
+  customerId: string;
+  amount: number;
+  paymentMethod?: PaymentMethod;
+  method?: PaymentMethod;
+  paymentDate?: string;
+  notes?: string;
+  note?: string;
+};
+
+const recordBulkDuePayment = async (payload: TCreateBulkPaymentInput) => {
+  const amount = roundMoney(payload.amount);
+  if (amount <= 0) {
+    throw new AppError(400, 'Payment amount must be greater than 0');
+  }
+
+  const paymentMethod: PaymentMethod = payload.paymentMethod || payload.method || 'CASH';
+  const paymentDate = payload.paymentDate ? new Date(payload.paymentDate) : new Date();
+  const noteText = (payload.notes || payload.note || '').trim();
+  const finalNotes = noteText ? `Bulk due payment - ${noteText}` : 'Bulk due payment';
+
+  return prisma.$transaction(
+    async (tx: Prisma.TransactionClient) => {
+      const customer = await tx.customer.findUnique({
+        where: { id: payload.customerId },
+        select: { id: true, name: true, phone: true },
+      });
+      if (!customer) {
+        throw new AppError(404, 'Customer not found');
+      }
+
+      // Row-lock all unpaid/partial invoices oldest-first (FIFO)
+      const invoices = await tx.$queryRaw<
+        Array<{
+          id: string;
+          invoiceNumber: string;
+          totalAmount: Prisma.Decimal;
+          paidAmount: Prisma.Decimal;
+          dueAmount: Prisma.Decimal;
+        }>
+      >`
+        SELECT id, "invoiceNumber", "totalAmount", "paidAmount", "dueAmount"
+        FROM "Sale"
+        WHERE "customerId" = ${payload.customerId} AND "dueAmount" > 0
+        ORDER BY "saleDate" ASC, "createdAt" ASC
+        FOR UPDATE
+      `;
+
+      const totalDue = roundMoney(invoices.reduce((sum, inv) => sum + Number(inv.dueAmount), 0));
+      if (totalDue <= 0) {
+        throw new AppError(400, 'This customer has no outstanding due');
+      }
+      if (amount > totalDue) {
+        throw new AppError(400, `Payment amount exceeds total customer due (${totalDue})`);
+      }
+
+      let remaining = amount;
+      const allocations: Array<{
+        saleId: string;
+        invoiceNumber: string;
+        paymentId: string;
+        allocatedAmount: number;
+        newPaidAmount: number;
+        newDueAmount: number;
+        status: string;
+      }> = [];
+
+      for (const inv of invoices) {
+        if (remaining <= 0) break;
+
+        const invDue = roundMoney(inv.dueAmount);
+        const payHere = roundMoney(Math.min(remaining, invDue));
+        if (payHere <= 0) continue;
+
+        const totalAmount = roundMoney(inv.totalAmount);
+        const newPaidAmount = roundMoney(Number(inv.paidAmount) + payHere);
+        const newDueAmount = roundMoney(Math.max(0, totalAmount - newPaidAmount));
+        const status = computeSaleStatus(totalAmount, newPaidAmount);
+
+        const payment = await tx.customerPayment.create({
+          data: {
+            customerId: payload.customerId,
+            saleId: inv.id,
+            amount: payHere,
+            paymentMethod,
+            paymentDate,
+            notes: finalNotes,
+          },
+          select: { id: true },
+        });
+
+        await tx.sale.update({
+          where: { id: inv.id },
+          data: {
+            paidAmount: newPaidAmount,
+            dueAmount: newDueAmount,
+            status,
+          },
+        });
+
+        allocations.push({
+          saleId: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          paymentId: payment.id,
+          allocatedAmount: payHere,
+          newPaidAmount,
+          newDueAmount,
+          status,
+        });
+
+        remaining = roundMoney(remaining - payHere);
+      }
+
+      return {
+        customer,
+        allocatedCount: allocations.length,
+        totalAllocated: amount,
+        remainingTotalDue: roundMoney(totalDue - amount),
+        allocations,
+      };
+    },
+    { maxWait: 10000, timeout: 20000 },
+  );
+};
+
+export const PaymentService = { recordDuePayment, recordBulkDuePayment, getAllPayments };

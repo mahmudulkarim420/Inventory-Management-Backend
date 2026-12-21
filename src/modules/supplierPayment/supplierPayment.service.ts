@@ -149,4 +149,133 @@ const getAllSupplierPayments = async (query: {
   return { data, meta: buildPaginationMeta(page, limit, total) };
 };
 
-export const SupplierPaymentService = { recordDuePayment, getAllSupplierPayments };
+type TCreateBulkSupplierPaymentInput = {
+  supplierId: string;
+  amount: number;
+  paymentMethod?: PaymentMethod;
+  method?: PaymentMethod;
+  paymentDate?: string;
+  notes?: string;
+  note?: string;
+};
+
+const recordBulkDuePayment = async (payload: TCreateBulkSupplierPaymentInput) => {
+  const amount = roundMoney(payload.amount);
+  if (amount <= 0) {
+    throw new AppError(400, 'Payment amount must be greater than 0');
+  }
+
+  const paymentMethod: PaymentMethod = payload.paymentMethod || payload.method || 'CASH';
+  const paymentDate = payload.paymentDate ? new Date(payload.paymentDate) : new Date();
+  const noteText = (payload.notes || payload.note || '').trim();
+  const finalNotes = noteText ? `Bulk due payment - ${noteText}` : 'Bulk due payment';
+
+  return prisma.$transaction(
+    async (tx: Prisma.TransactionClient) => {
+      const supplier = await tx.supplier.findUnique({
+        where: { id: payload.supplierId },
+        select: { id: true, name: true, phone: true },
+      });
+      if (!supplier) {
+        throw new AppError(404, 'Supplier not found');
+      }
+
+      // Row-lock all unpaid/partial purchases oldest-first (FIFO)
+      const purchases = await tx.$queryRaw<
+        Array<{
+          id: string;
+          invoiceNumber: string | null;
+          totalAmount: Prisma.Decimal;
+          paidAmount: Prisma.Decimal;
+          dueAmount: Prisma.Decimal;
+        }>
+      >`
+        SELECT id, "invoiceNumber", "totalAmount", "paidAmount", "dueAmount"
+        FROM "Purchase"
+        WHERE "supplierId" = ${payload.supplierId} AND "dueAmount" > 0
+        ORDER BY "purchaseDate" ASC, "createdAt" ASC
+        FOR UPDATE
+      `;
+
+      const totalDue = roundMoney(purchases.reduce((sum, pur) => sum + Number(pur.dueAmount), 0));
+      if (totalDue <= 0) {
+        throw new AppError(400, 'This supplier has no outstanding due');
+      }
+      if (amount > totalDue) {
+        throw new AppError(400, `Payment amount exceeds total supplier due (${totalDue})`);
+      }
+
+      let remaining = amount;
+      const allocations: Array<{
+        purchaseId: string;
+        invoiceNumber: string | null;
+        paymentId: string;
+        allocatedAmount: number;
+        newPaidAmount: number;
+        newDueAmount: number;
+        status: string;
+      }> = [];
+
+      for (const pur of purchases) {
+        if (remaining <= 0) break;
+
+        const purDue = roundMoney(pur.dueAmount);
+        const payHere = roundMoney(Math.min(remaining, purDue));
+        if (payHere <= 0) continue;
+
+        const totalAmount = roundMoney(pur.totalAmount);
+        const newPaidAmount = roundMoney(Number(pur.paidAmount) + payHere);
+        const newDueAmount = roundMoney(Math.max(0, totalAmount - newPaidAmount));
+        const status = computeSaleStatus(totalAmount, newPaidAmount);
+
+        const payment = await tx.supplierPayment.create({
+          data: {
+            supplierId: payload.supplierId,
+            purchaseId: pur.id,
+            amount: payHere,
+            paymentMethod,
+            paymentDate,
+            notes: finalNotes,
+          },
+          select: { id: true },
+        });
+
+        await tx.purchase.update({
+          where: { id: pur.id },
+          data: {
+            paidAmount: newPaidAmount,
+            dueAmount: newDueAmount,
+            status,
+          },
+        });
+
+        allocations.push({
+          purchaseId: pur.id,
+          invoiceNumber: pur.invoiceNumber,
+          paymentId: payment.id,
+          allocatedAmount: payHere,
+          newPaidAmount,
+          newDueAmount,
+          status,
+        });
+
+        remaining = roundMoney(remaining - payHere);
+      }
+
+      return {
+        supplier,
+        allocatedCount: allocations.length,
+        totalAllocated: amount,
+        remainingTotalDue: roundMoney(totalDue - amount),
+        allocations,
+      };
+    },
+    { maxWait: 10000, timeout: 20000 },
+  );
+};
+
+export const SupplierPaymentService = {
+  recordDuePayment,
+  recordBulkDuePayment,
+  getAllSupplierPayments,
+};
