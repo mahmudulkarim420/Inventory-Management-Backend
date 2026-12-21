@@ -7,12 +7,23 @@ const saleItemSchema = z.object({
 });
 
 export const createSaleSchema = z.object({
-  body: z.object({
-    customerId: z.string().uuid('Invalid customer ID'),
-    paidAmount: z.number().min(0).default(0),
-    paymentMethod: z.enum(['CASH', 'BKASH', 'NAGAD', 'BANK', 'CARD']).default('CASH'),
-    saleDate: z.string().datetime().optional(),
-    notes: z.string().optional(),
-    items: z.array(saleItemSchema).min(1, 'At least one item is required for a sale'),
-  }),
+  body: z
+    .object({
+      customerId: z.string().uuid('Invalid customer ID').optional(),
+      customerName: z.string().trim().min(1, 'Customer name is required').optional(),
+      customerPhone: z.string().trim().optional(),
+      customerAddress: z.string().trim().optional(),
+      paidAmount: z.number().min(0).default(0),
+      paymentMethod: z.enum(['CASH', 'BKASH', 'NAGAD', 'BANK', 'CARD']).default('CASH'),
+      saleDate: z.string().datetime().optional(),
+      notes: z.string().optional(),
+      items: z.array(saleItemSchema).min(1, 'At least one item is required for a sale'),
+    })
+    .refine(
+      (data) => Boolean(data.customerId || data.customerName || data.customerPhone),
+      {
+        message: 'Provide customerId or customer details (customerName / customerPhone)',
+        path: ['customerId'],
+      },
+    ),
 });

@@ -1,9 +1,11 @@
+import crypto from 'node:crypto';
 import { ItemStatus, PaymentMethod, Prisma, UnitType } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import {
   AppError,
   buildPaginationMeta,
   computeSaleStatus,
+  normalizePhone,
   parseDateRange,
   parsePagination,
   roundMoney,
@@ -18,12 +20,72 @@ type TSaleItemInput = {
 };
 
 type TCreateSaleInput = {
-  customerId: string;
+  customerId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerAddress?: string;
   paidAmount?: number;
   paymentMethod?: PaymentMethod;
   saleDate?: string;
   notes?: string;
   items: TSaleItemInput[];
+};
+
+const resolveCustomer = async (
+  tx: Prisma.TransactionClient,
+  payload: TCreateSaleInput,
+): Promise<{ id: string; name: string; phone: string }> => {
+  if (payload.customerId) {
+    const existing = await tx.customer.findUnique({
+      where: { id: payload.customerId },
+      select: { id: true, name: true, phone: true },
+    });
+    if (!existing) {
+      throw new AppError(404, 'Customer not found');
+    }
+    return existing;
+  }
+
+  const trimmedName = payload.customerName?.trim();
+  const normalizedPhone = payload.customerPhone?.trim()
+    ? normalizePhone(payload.customerPhone)
+    : undefined;
+  const trimmedAddress = payload.customerAddress?.trim() || undefined;
+
+  if (!trimmedName && !normalizedPhone) {
+    throw new AppError(400, 'Provide customerId or customerName / customerPhone');
+  }
+
+  // 1. Try match by normalized phone
+  if (normalizedPhone) {
+    const byPhone = await tx.customer.findUnique({
+      where: { phone: normalizedPhone },
+      select: { id: true, name: true, phone: true },
+    });
+    if (byPhone) return byPhone;
+  }
+
+  // 2. Try match by case-insensitive exact name
+  if (trimmedName) {
+    const byName = await tx.customer.findFirst({
+      where: { name: { equals: trimmedName, mode: 'insensitive' } },
+      select: { id: true, name: true, phone: true },
+    });
+    if (byName) return byName;
+  }
+
+  // 3. Auto-create new Customer record inside the transaction
+  const autoPhone =
+    normalizedPhone ?? `CUS-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+  return tx.customer.create({
+    data: {
+      name: trimmedName || normalizedPhone!,
+      phone: autoPhone,
+      address: trimmedAddress,
+    },
+    select: { id: true, name: true, phone: true },
+  });
 };
 
 type TLockedInventoryRow = {
@@ -74,14 +136,7 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
   // 2. Atomic Transaction: Verify customer & lock stock -> Validate unit qty -> Deduct -> Create Sale & SaleItems
   return prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
-      const customer = await tx.customer.findUnique({
-        where: { id: payload.customerId },
-        select: { id: true, name: true, phone: true },
-      });
-
-      if (!customer) {
-        throw new AppError(404, 'Customer not found');
-      }
+      const customer = await resolveCustomer(tx, payload);
 
       // Row-level lock on all target inventory items to prevent concurrent overselling
       const lockedRows = await tx.$queryRaw<TLockedInventoryRow[]>`
@@ -166,7 +221,7 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
       const createdSale = await tx.sale.create({
         data: {
           invoiceNumber,
-          customerId: payload.customerId,
+          customerId: customer.id,
           subTotal,
           discount,
           totalAmount,
@@ -202,7 +257,7 @@ const createSale = async (userId: string, payload: TCreateSaleInput) => {
         paidAmount > 0
           ? tx.customerPayment.create({
               data: {
-                customerId: payload.customerId,
+                customerId: customer.id,
                 saleId: createdSale.id,
                 amount: paidAmount,
                 paymentMethod: payload.paymentMethod || 'CASH',

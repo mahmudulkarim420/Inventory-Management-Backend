@@ -12,14 +12,18 @@ export type TPaginationMeta = {
 };
 
 /**
- * Parse `?page=1&limit=20` with safe defaults (page=1, limit=20, max limit=100).
+ * Parse `?page=1&limit=20` with safe defaults (page=1, limit=20, configurable maxLimit).
  */
-export const parsePagination = (query: { page?: unknown; limit?: unknown }): TPaginationParams => {
+export const parsePagination = (
+  query: { page?: unknown; limit?: unknown },
+  maxLimit = 100,
+): TPaginationParams => {
   const parsedPage = Number.parseInt(String(query.page ?? '1'), 10);
   const parsedLimit = Number.parseInt(String(query.limit ?? '20'), 10);
 
   const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
-  const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(100, parsedLimit) : 20;
+  const limit =
+    Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(maxLimit, parsedLimit) : 20;
   const skip = (page - 1) * limit;
 
   return { page, limit, skip };

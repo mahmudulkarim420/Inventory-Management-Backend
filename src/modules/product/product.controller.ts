@@ -9,7 +9,13 @@ const create = catchAsync(async (req: Request, res: Response) => {
 
 const getAll = catchAsync(async (req: Request, res: Response) => {
   const result = await ProductService.getAllProducts(
-    req.query as { search?: string; category?: string; page?: string; limit?: string },
+    req.query as {
+      search?: string;
+      category?: string;
+      sort?: string;
+      page?: string;
+      limit?: string;
+    },
   );
   sendResponse(res, {
     statusCode: 200,

@@ -95,10 +95,11 @@ const createProduct = async (payload: {
 const getAllProducts = async (query: {
   search?: string;
   category?: string;
+  sort?: string;
   page?: string;
   limit?: string;
 }) => {
-  const { page, limit, skip } = parsePagination(query);
+  const { page, limit, skip } = parsePagination(query, 500);
   const search = query.search?.trim();
 
   const where: Prisma.ProductWhereInput = {
@@ -111,6 +112,15 @@ const getAllProducts = async (query: {
       ],
     }),
   };
+
+  let orderBy: Prisma.ProductOrderByWithRelationInput[];
+  if (query.sort === 'name') {
+    orderBy = [{ name: 'asc' }, { id: 'asc' }];
+  } else if (query.sort === 'oldest') {
+    orderBy = [{ createdAt: 'asc' }, { id: 'asc' }];
+  } else {
+    orderBy = [{ createdAt: 'desc' }, { id: 'desc' }];
+  }
 
   const [products, total] = await Promise.all([
     prisma.product.findMany({
@@ -126,7 +136,7 @@ const getAllProducts = async (query: {
         unit: true,
         createdAt: true,
       },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      orderBy,
     }),
     prisma.product.count({ where }),
   ]);

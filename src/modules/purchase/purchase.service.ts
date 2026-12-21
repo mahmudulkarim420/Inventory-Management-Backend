@@ -1,9 +1,11 @@
+import crypto from 'node:crypto';
 import { PaymentMethod, Prisma } from '@prisma/client';
 import prisma from '../../config/prisma.js';
 import {
   AppError,
   buildPaginationMeta,
   computeSaleStatus,
+  normalizePhone,
   parseDateRange,
   parsePagination,
   roundMoney,
@@ -17,7 +19,10 @@ type TPurchaseItemInput = {
 };
 
 type TCreatePurchaseInput = {
-  supplierId: string;
+  supplierId?: string;
+  supplierName?: string;
+  supplierPhone?: string;
+  supplierAddress?: string;
   invoiceNumber?: string;
   paidAmount?: number;
   paymentMethod?: PaymentMethod;
@@ -26,25 +31,76 @@ type TCreatePurchaseInput = {
   items: TPurchaseItemInput[];
 };
 
+const resolveSupplier = async (
+  tx: Prisma.TransactionClient,
+  payload: TCreatePurchaseInput,
+): Promise<{ id: string; name: string; phone: string }> => {
+  if (payload.supplierId) {
+    const existing = await tx.supplier.findUnique({
+      where: { id: payload.supplierId },
+      select: { id: true, name: true, phone: true },
+    });
+    if (!existing) {
+      throw new AppError(404, 'Supplier not found');
+    }
+    return existing;
+  }
+
+  const trimmedName = payload.supplierName?.trim();
+  const normalizedPhone = payload.supplierPhone?.trim()
+    ? normalizePhone(payload.supplierPhone)
+    : undefined;
+  const trimmedAddress = payload.supplierAddress?.trim() || undefined;
+
+  if (!trimmedName && !normalizedPhone) {
+    throw new AppError(400, 'Provide supplierId or supplierName / supplierPhone');
+  }
+
+  // 1. Try match by normalized phone
+  if (normalizedPhone) {
+    const byPhone = await tx.supplier.findUnique({
+      where: { phone: normalizedPhone },
+      select: { id: true, name: true, phone: true },
+    });
+    if (byPhone) return byPhone;
+  }
+
+  // 2. Try match by case-insensitive exact name
+  if (trimmedName) {
+    const byName = await tx.supplier.findFirst({
+      where: { name: { equals: trimmedName, mode: 'insensitive' } },
+      select: { id: true, name: true, phone: true },
+    });
+    if (byName) return byName;
+  }
+
+  // 3. Auto-create new Supplier record inside the transaction
+  const autoPhone =
+    normalizedPhone ?? `SUP-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+  return tx.supplier.create({
+    data: {
+      name: trimmedName || normalizedPhone!,
+      phone: autoPhone,
+      address: trimmedAddress,
+    },
+    select: { id: true, name: true, phone: true },
+  });
+};
+
 const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => {
   return prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
       const uniqueProductIds = [...new Set(payload.items.map((i) => i.productId))];
 
       const [supplier, existingProducts] = await Promise.all([
-        tx.supplier.findUnique({
-          where: { id: payload.supplierId },
-          select: { id: true, name: true, phone: true },
-        }),
+        resolveSupplier(tx, payload),
         tx.product.findMany({
           where: { id: { in: uniqueProductIds } },
           select: { id: true, name: true, unit: true },
         }),
       ]);
 
-      if (!supplier) {
-        throw new AppError(404, 'Supplier not found');
-      }
       if (existingProducts.length !== uniqueProductIds.length) {
         throw new AppError(404, 'One or more products in the purchase list were not found');
       }
@@ -84,7 +140,7 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
 
       const purchase = await tx.purchase.create({
         data: {
-          supplierId: payload.supplierId,
+          supplierId: supplier.id,
           invoiceNumber: payload.invoiceNumber?.trim(),
           totalAmount,
           paidAmount,
@@ -123,7 +179,7 @@ const createPurchase = async (userId: string, payload: TCreatePurchaseInput) => 
         paidAmount > 0
           ? tx.supplierPayment.create({
               data: {
-                supplierId: payload.supplierId,
+                supplierId: supplier.id,
                 purchaseId: purchase.id,
                 amount: paidAmount,
                 paymentMethod: payload.paymentMethod || 'CASH',

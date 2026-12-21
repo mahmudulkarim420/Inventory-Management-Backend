@@ -7,13 +7,24 @@ const purchaseItemSchema = z.object({
 });
 
 export const createPurchaseSchema = z.object({
-  body: z.object({
-    supplierId: z.string().uuid('Invalid supplier ID'),
-    invoiceNumber: z.string().optional(),
-    paidAmount: z.number().min(0, 'Paid amount cannot be negative').default(0),
-    paymentMethod: z.enum(['CASH', 'BKASH', 'NAGAD', 'BANK', 'CARD']).default('CASH'),
-    purchaseDate: z.string().datetime().optional(),
-    notes: z.string().optional(),
-    items: z.array(purchaseItemSchema).min(1, 'At least one item is required for a purchase'),
-  }),
+  body: z
+    .object({
+      supplierId: z.string().uuid('Invalid supplier ID').optional(),
+      supplierName: z.string().trim().min(1, 'Supplier name is required').optional(),
+      supplierPhone: z.string().trim().optional(),
+      supplierAddress: z.string().trim().optional(),
+      invoiceNumber: z.string().optional(),
+      paidAmount: z.number().min(0, 'Paid amount cannot be negative').default(0),
+      paymentMethod: z.enum(['CASH', 'BKASH', 'NAGAD', 'BANK', 'CARD']).default('CASH'),
+      purchaseDate: z.string().datetime().optional(),
+      notes: z.string().optional(),
+      items: z.array(purchaseItemSchema).min(1, 'At least one item is required for a purchase'),
+    })
+    .refine(
+      (data) => Boolean(data.supplierId || data.supplierName || data.supplierPhone),
+      {
+        message: 'Provide supplierId or supplier details (supplierName / supplierPhone)',
+        path: ['supplierId'],
+      },
+    ),
 });
