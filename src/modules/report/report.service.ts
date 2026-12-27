@@ -37,7 +37,7 @@ const getCogsForDateRange = async (dateFilter?: { gte?: Date; lte?: Date }): Pro
 const getDashboardSummary = async (query: { startDate?: string; endDate?: string } = {}) => {
   const dateFilter = parseDateRange(query.startDate, query.endDate);
 
-  const [salesAgg, purchasesAgg, expensesAgg, cogs, stockRows] = await Promise.all([
+  const [salesAgg, purchasesAgg, cogs, stockRows] = await Promise.all([
     prisma.sale.aggregate({
       where: {
         ...(dateFilter && { saleDate: dateFilter }),
@@ -50,13 +50,6 @@ const getDashboardSummary = async (query: { startDate?: string; endDate?: string
         ...(dateFilter && { purchaseDate: dateFilter }),
       },
       _sum: { totalAmount: true, paidAmount: true, dueAmount: true },
-      _count: { id: true },
-    }),
-    prisma.expense.aggregate({
-      where: {
-        ...(dateFilter && { expenseDate: dateFilter }),
-      },
-      _sum: { amount: true },
       _count: { id: true },
     }),
     getCogsForDateRange(dateFilter),
@@ -80,10 +73,9 @@ const getDashboardSummary = async (query: { startDate?: string; endDate?: string
   const supplierPaid = roundMoney(purchasesAgg._sum.paidAmount || 0);
   const totalSupplierDue = roundMoney(purchasesAgg._sum.dueAmount || 0);
 
-  const totalExpenses = roundMoney(expensesAgg._sum.amount || 0);
   const grossProfit = roundMoney(netSales - cogs);
-  const netProfit = roundMoney(grossProfit - totalExpenses);
-  const netCashPosition = roundMoney(salesCollected - supplierPaid - totalExpenses);
+  const netProfit = grossProfit;
+  const netCashPosition = roundMoney(salesCollected - supplierPaid);
 
   const totalAvailableUnits = roundQty(stockRows[0]?.totalUnits ?? 0);
   const totalStockValuation = roundMoney(stockRows[0]?.stockValuation ?? 0);
@@ -101,7 +93,6 @@ const getDashboardSummary = async (query: { startDate?: string; endDate?: string
     salesCount,
     cogs,
     grossProfit,
-    totalExpenses,
     netProfit,
     totalCustomerDue,
     totalSupplierDue,
@@ -125,22 +116,16 @@ const getDashboardSummary = async (query: { startDate?: string; endDate?: string
       netSales,
       cogs,
       grossProfit,
-      totalExpenses,
       netProfit,
     },
     cashflow: {
       salesCollected,
       supplierPaid,
-      totalExpenses,
       netCashPosition,
     },
     stock: {
       totalAvailableUnits,
       totalStockValuation,
-    },
-    expenses: {
-      totalExpenseEntries: expensesAgg._count.id,
-      totalExpenses,
     },
   };
 };
@@ -148,7 +133,7 @@ const getDashboardSummary = async (query: { startDate?: string; endDate?: string
 const getProfitLossReport = async (query: { startDate?: string; endDate?: string }) => {
   const dateFilter = parseDateRange(query.startDate, query.endDate);
 
-  const [salesAgg, costOfGoodsSold, expensesAgg] = await Promise.all([
+  const [salesAgg, costOfGoodsSold] = await Promise.all([
     prisma.sale.aggregate({
       where: {
         ...(dateFilter && { saleDate: dateFilter }),
@@ -160,19 +145,12 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
       _count: { id: true },
     }),
     getCogsForDateRange(dateFilter),
-    prisma.expense.aggregate({
-      where: {
-        ...(dateFilter && { expenseDate: dateFilter }),
-      },
-      _sum: { amount: true },
-    }),
   ]);
 
   const totalGrossSales = roundMoney(salesAgg._sum.subTotal || 0);
   const netSales = roundMoney(salesAgg._sum.totalAmount || 0);
   const grossProfit = roundMoney(netSales - costOfGoodsSold);
-  const totalExpenses = roundMoney(expensesAgg._sum.amount || 0);
-  const netProfit = roundMoney(grossProfit - totalExpenses);
+  const netProfit = grossProfit;
 
   return {
     period: {
@@ -185,7 +163,6 @@ const getProfitLossReport = async (query: { startDate?: string; endDate?: string
       netSales,
       costOfGoodsSold,
       grossProfit,
-      totalExpenses,
       netProfit,
     },
   };
