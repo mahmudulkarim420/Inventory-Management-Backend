@@ -27,3 +27,17 @@ export const createSaleSchema = z.object({
       },
     ),
 });
+
+export const updateSaleSchema = z.object({
+  body: z.object({
+    customerId: z.string().uuid('Invalid customer ID').optional(),
+    customerName: z.string().trim().min(1, 'Customer name is required').optional(),
+    customerPhone: z.string().trim().optional(),
+    customerAddress: z.string().trim().optional(),
+    paidAmount: z.number().min(0, 'Paid amount cannot be negative').optional(),
+    paymentMethod: z.enum(['CASH', 'BKASH', 'NAGAD', 'BANK', 'CARD']).optional(),
+    saleDate: z.string().datetime().optional(),
+    notes: z.string().optional(),
+    items: z.array(saleItemSchema).min(1, 'At least one item is required for a sale'),
+  }),
+});

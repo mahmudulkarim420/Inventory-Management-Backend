@@ -9,6 +9,7 @@ import {
   parseDateRange,
   parsePagination,
   roundMoney,
+  roundQty,
   validateUnitQuantity,
 } from '../../utils/index.js';
 
@@ -301,8 +302,221 @@ const getPurchaseById = async (id: string) => {
   return purchase;
 };
 
+const updatePurchase = async (id: string, payload: TCreatePurchaseInput) => {
+  return prisma.$transaction(
+    async (tx: Prisma.TransactionClient) => {
+      // Lock the Purchase row to prevent concurrent edits/payments
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "Purchase" WHERE id = ${id} FOR UPDATE
+      `;
+      if (locked.length === 0) {
+        throw new AppError(404, 'Purchase record not found');
+      }
+
+      const existing = await tx.purchase.findUnique({
+        where: { id },
+        include: {
+          items: {
+            include: {
+              product: { select: { id: true, name: true, unit: true } },
+              saleItems: { select: { quantity: true } },
+            },
+          },
+          payments: { select: { id: true, amount: true } },
+        },
+      });
+      if (!existing) {
+        throw new AppError(404, 'Purchase record not found');
+      }
+
+      const hasSupplierUpdate = Boolean(
+        payload.supplierId || payload.supplierName || payload.supplierPhone,
+      );
+      const uniqueProductIds = [...new Set(payload.items.map((i) => i.productId))];
+
+      const [supplierId, products] = await Promise.all([
+        hasSupplierUpdate
+          ? resolveSupplier(tx, payload).then((s) => s.id)
+          : Promise.resolve(existing.supplierId),
+        tx.product.findMany({
+          where: { id: { in: uniqueProductIds } },
+          select: { id: true, name: true, unit: true },
+        }),
+      ]);
+
+      if (products.length !== uniqueProductIds.length) {
+        throw new AppError(404, 'One or more products in the purchase list were not found');
+      }
+
+      const productMap = new Map(products.map((p) => [p.id, p]));
+      const normalizedNewItems = payload.items.map((item) => {
+        const product = productMap.get(item.productId)!;
+        const quantity = validateUnitQuantity(
+          item.quantity,
+          product.unit,
+          `Quantity for "${product.name}"`,
+        );
+        const purchasePrice = roundMoney(item.purchasePrice);
+        if (purchasePrice <= 0) {
+          throw new AppError(400, 'Purchase price must be greater than 0');
+        }
+        return {
+          productId: item.productId,
+          unit: product.unit,
+          quantity,
+          purchasePrice,
+          lineTotal: roundMoney(purchasePrice * quantity),
+        };
+      });
+
+      const totalAmount = roundMoney(
+        normalizedNewItems.reduce((sum, item) => sum + item.lineTotal, 0),
+      );
+
+      // Payment integrity checks
+      const actualPaidFromRecords = roundMoney(
+        existing.payments.reduce((sum, p) => sum + Number(p.amount), 0),
+      );
+      const effectivePaid =
+        payload.paidAmount !== undefined ? roundMoney(payload.paidAmount) : actualPaidFromRecords;
+
+      if (effectivePaid < 0) {
+        throw new AppError(400, 'Paid amount cannot be negative');
+      }
+      if (effectivePaid > totalAmount) {
+        throw new AppError(
+          400,
+          `Paid amount (${effectivePaid}) cannot exceed updated purchase total (${totalAmount})`,
+        );
+      }
+
+      // Stock-safe reconciliation of old InventoryItem rows vs new items
+      const remainingNewItems = normalizedNewItems.map((item, idx) => ({
+        ...item,
+        idx,
+        matched: false,
+      }));
+
+      const unsoldOldIdsToDelete: string[] = [];
+
+      for (const oldItem of existing.items) {
+        const soldQty = roundQty(
+          oldItem.saleItems.reduce((sum, si) => sum + Number(si.quantity), 0),
+        );
+
+        if (soldQty <= 0) {
+          unsoldOldIdsToDelete.push(oldItem.id);
+          continue;
+        }
+
+        // Old item already has sales — must keep row and preserve soldQty
+        const match = remainingNewItems.find(
+          (ni) => !ni.matched && ni.productId === oldItem.productId,
+        );
+
+        if (!match) {
+          throw new AppError(
+            400,
+            `Cannot remove "${oldItem.product.name}": ${soldQty} ${oldItem.unit} already sold from this purchase`,
+          );
+        }
+
+        if (match.quantity < soldQty) {
+          throw new AppError(
+            400,
+            `Cannot reduce "${oldItem.product.name}" quantity to ${match.quantity} ${oldItem.unit}: ${soldQty} ${oldItem.unit} already sold`,
+          );
+        }
+
+        match.matched = true;
+        const nextQty = roundQty(match.quantity - soldQty);
+        await tx.inventoryItem.update({
+          where: { id: oldItem.id },
+          data: {
+            quantity: nextQty <= 0 ? 0 : nextQty,
+            status: nextQty <= 0 ? 'SOLD' : 'AVAILABLE',
+            purchasePrice: match.purchasePrice,
+            unit: match.unit,
+          },
+        });
+      }
+
+      if (unsoldOldIdsToDelete.length > 0) {
+        await tx.inventoryItem.deleteMany({
+          where: { id: { in: unsoldOldIdsToDelete } },
+        });
+      }
+
+      const itemsToCreate = remainingNewItems.filter((ni) => !ni.matched);
+      if (itemsToCreate.length > 0) {
+        await tx.inventoryItem.createMany({
+          data: itemsToCreate.map((item) => ({
+            purchaseId: id,
+            productId: item.productId,
+            unit: item.unit,
+            quantity: item.quantity,
+            status: 'AVAILABLE',
+            purchasePrice: item.purchasePrice,
+          })),
+        });
+      }
+
+      const dueAmount = roundMoney(Math.max(0, totalAmount - effectivePaid));
+      const status = computeSaleStatus(totalAmount, effectivePaid);
+
+      return tx.purchase.update({
+        where: { id },
+        data: {
+          supplierId,
+          ...(payload.invoiceNumber !== undefined && {
+            invoiceNumber: payload.invoiceNumber.trim(),
+          }),
+          ...(payload.purchaseDate !== undefined && {
+            purchaseDate: new Date(payload.purchaseDate),
+          }),
+          ...(payload.notes !== undefined && { notes: payload.notes }),
+          totalAmount,
+          paidAmount: effectivePaid,
+          dueAmount,
+          status,
+        },
+        select: {
+          id: true,
+          invoiceNumber: true,
+          supplierId: true,
+          totalAmount: true,
+          paidAmount: true,
+          dueAmount: true,
+          status: true,
+          purchaseDate: true,
+          notes: true,
+          createdById: true,
+          createdAt: true,
+          supplier: true,
+          createdBy: { select: { id: true, name: true, role: true } },
+          items: {
+            select: {
+              id: true,
+              productId: true,
+              quantity: true,
+              unit: true,
+              status: true,
+              purchasePrice: true,
+              createdAt: true,
+              product: { select: { id: true, name: true, category: true, brand: true, unit: true } },
+            },
+          },
+          payments: { orderBy: { paymentDate: 'desc' } },
+        },
+      });
+    },
+    { maxWait: 10000, timeout: 20000 },
+  );
+};
+
 export const PurchaseService = {
   createPurchase,
   getAllPurchases,
   getPurchaseById,
+  updatePurchase,
 };

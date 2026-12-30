@@ -44,4 +44,15 @@ const getById = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
-export const PurchaseController = { create, getAll, getById };
+const update = catchAsync(async (req: Request, res: Response) => {
+  const id = req.params.id as string;
+  const result = await PurchaseService.updatePurchase(id, req.body);
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Purchase updated successfully',
+    data: result,
+  });
+});
+
+export const PurchaseController = { create, getAll, getById, update };

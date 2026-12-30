@@ -384,4 +384,231 @@ const getSaleById = async (id: string) => {
   return sale;
 };
 
-export const SaleService = { createSale, getAllSales, getSaleById };
+const updateSale = async (id: string, payload: TCreateSaleInput) => {
+  // Validate & deduplicate new line items
+  const seenIds = new Set<string>();
+  const normalizedLines = payload.items.map((item) => {
+    const inventoryItemId = item.inventoryItemId.trim();
+    const salePrice = roundMoney(item.salePrice);
+
+    if (seenIds.has(inventoryItemId)) {
+      throw new AppError(400, 'Duplicate inventory items found in the sale request');
+    }
+    seenIds.add(inventoryItemId);
+
+    return {
+      inventoryItemId,
+      rawQuantity: item.quantity ?? 1,
+      salePrice,
+    };
+  });
+
+  return prisma.$transaction(
+    async (tx: Prisma.TransactionClient) => {
+      // Lock the Sale row to prevent concurrent edits/payments
+      const lockedSales = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "Sale" WHERE id = ${id} FOR UPDATE
+      `;
+      if (lockedSales.length === 0) {
+        throw new AppError(404, 'Invoice / Sale not found');
+      }
+
+      const existing = await tx.sale.findUnique({
+        where: { id },
+        include: {
+          items: true,
+          payments: { select: { id: true, amount: true } },
+        },
+      });
+      if (!existing) {
+        throw new AppError(404, 'Invoice / Sale not found');
+      }
+
+      const hasCustomerUpdate = Boolean(
+        payload.customerId || payload.customerName || payload.customerPhone,
+      );
+      const customerId = hasCustomerUpdate
+        ? (await resolveCustomer(tx, payload)).id
+        : existing.customerId;
+
+      // Lock all affected InventoryItem rows (both old and new)
+      const affectedIds = [
+        ...new Set([
+          ...existing.items.map((i) => i.inventoryItemId),
+          ...normalizedLines.map((l) => l.inventoryItemId),
+        ]),
+      ];
+
+      const lockedInventory = await tx.$queryRaw<TLockedInventoryRow[]>`
+        SELECT id, "productId", unit, quantity, status, "purchasePrice"
+        FROM "InventoryItem"
+        WHERE id IN (${Prisma.join(affectedIds)})
+        FOR UPDATE
+      `;
+
+      const workingStock = new Map<
+        string,
+        {
+          id: string;
+          productId: string;
+          unit: UnitType;
+          quantity: number;
+          status: ItemStatus;
+          purchasePrice: number;
+        }
+      >();
+
+      for (const row of lockedInventory) {
+        workingStock.set(row.id, {
+          id: row.id,
+          productId: row.productId,
+          unit: row.unit,
+          quantity: roundQty(row.quantity),
+          status: row.status,
+          purchasePrice: roundMoney(row.purchasePrice),
+        });
+      }
+
+      // 1. Restore old sold quantities back into working stock
+      for (const oldItem of existing.items) {
+        const inv = workingStock.get(oldItem.inventoryItemId);
+        if (!inv) continue;
+        inv.quantity = roundQty(inv.quantity + Number(oldItem.quantity));
+        if (inv.status === 'SOLD' && inv.quantity > 0) {
+          inv.status = 'AVAILABLE';
+        }
+      }
+
+      // 2. Validate & deduct new quantities from working stock
+      let subTotal = 0;
+      const newSaleItemsData = normalizedLines.map((line) => {
+        const inv = workingStock.get(line.inventoryItemId);
+        if (!inv) {
+          throw new AppError(404, `Inventory item not found: ${line.inventoryItemId}`);
+        }
+        if (inv.status !== 'AVAILABLE') {
+          throw new AppError(
+            400,
+            `Stock entry ${inv.id} is not available for sale (status: ${inv.status})`,
+          );
+        }
+
+        const requestedQty = validateUnitQuantity(
+          line.rawQuantity,
+          inv.unit,
+          `Sale quantity for stock entry ${inv.id}`,
+        );
+
+        if (inv.quantity < requestedQty) {
+          throw new AppError(
+            400,
+            `Insufficient stock for entry ${inv.id}: requested ${requestedQty} ${inv.unit}, available ${inv.quantity} ${inv.unit}`,
+          );
+        }
+
+        const nextQty = roundQty(inv.quantity - requestedQty);
+        inv.quantity = nextQty <= 0 ? 0 : nextQty;
+        inv.status = inv.quantity <= 0 ? 'SOLD' : 'AVAILABLE';
+
+        const lineTotal = roundMoney(line.salePrice * requestedQty);
+        subTotal = roundMoney(subTotal + lineTotal);
+
+        return {
+          saleId: id,
+          inventoryItemId: inv.id,
+          unit: inv.unit,
+          quantity: requestedQty,
+          unitCost: inv.purchasePrice,
+          salePrice: line.salePrice,
+        };
+      });
+
+      const totalAmount = subTotal;
+      const actualPaidFromRecords = roundMoney(
+        existing.payments.reduce((sum, p) => sum + Number(p.amount), 0),
+      );
+      const effectivePaid =
+        payload.paidAmount !== undefined ? roundMoney(payload.paidAmount) : actualPaidFromRecords;
+
+      if (effectivePaid < 0) {
+        throw new AppError(400, 'Paid amount cannot be negative');
+      }
+      if (effectivePaid > totalAmount) {
+        throw new AppError(
+          400,
+          `Paid amount (${effectivePaid}) cannot exceed updated sale total (${totalAmount})`,
+        );
+      }
+
+      const dueAmount = roundMoney(Math.max(0, totalAmount - effectivePaid));
+      const status = computeSaleStatus(totalAmount, effectivePaid);
+
+      // 3. Persist updated stock quantities
+      await Promise.all(
+        [...workingStock.values()].map((inv) =>
+          tx.inventoryItem.update({
+            where: { id: inv.id },
+            data: { quantity: inv.quantity, status: inv.status },
+          }),
+        ),
+      );
+
+      // 4. Replace SaleItem rows
+      await tx.saleItem.deleteMany({ where: { saleId: id } });
+      await tx.saleItem.createMany({ data: newSaleItemsData });
+
+      // 5. Update Sale totals and return full details
+      return tx.sale.update({
+        where: { id },
+        data: {
+          customerId,
+          subTotal,
+          discount: 0,
+          totalAmount,
+          paidAmount: effectivePaid,
+          dueAmount,
+          status,
+          ...(payload.saleDate !== undefined && { saleDate: new Date(payload.saleDate) }),
+          ...(payload.notes !== undefined && { notes: payload.notes }),
+        },
+        include: {
+          customer: { select: { id: true, name: true, phone: true, email: true, address: true } },
+          createdBy: { select: { id: true, name: true, role: true } },
+          items: {
+            select: {
+              id: true,
+              saleId: true,
+              inventoryItemId: true,
+              quantity: true,
+              unit: true,
+              salePrice: true,
+              unitCost: true,
+              inventoryItem: {
+                select: {
+                  id: true,
+                  unit: true,
+                  status: true,
+                  purchasePrice: true,
+                  product: {
+                    select: {
+                      id: true,
+                      name: true,
+                      category: true,
+                      brand: true,
+                      model: true,
+                      unit: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          payments: { orderBy: { paymentDate: 'desc' } },
+        },
+      });
+    },
+    { maxWait: 10000, timeout: 20000 },
+  );
+};
+
+export const SaleService = { createSale, getAllSales, getSaleById, updateSale };

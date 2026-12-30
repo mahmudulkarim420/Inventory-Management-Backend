@@ -28,3 +28,18 @@ export const createPurchaseSchema = z.object({
       },
     ),
 });
+
+export const updatePurchaseSchema = z.object({
+  body: z.object({
+    supplierId: z.string().uuid('Invalid supplier ID').optional(),
+    supplierName: z.string().trim().min(1, 'Supplier name is required').optional(),
+    supplierPhone: z.string().trim().optional(),
+    supplierAddress: z.string().trim().optional(),
+    invoiceNumber: z.string().optional(),
+    paidAmount: z.number().min(0, 'Paid amount cannot be negative').optional(),
+    paymentMethod: z.enum(['CASH', 'BKASH', 'NAGAD', 'BANK', 'CARD']).optional(),
+    purchaseDate: z.string().datetime().optional(),
+    notes: z.string().optional(),
+    items: z.array(purchaseItemSchema).min(1, 'At least one item is required for a purchase'),
+  }),
+});
