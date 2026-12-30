@@ -381,7 +381,36 @@ const getSaleById = async (id: string) => {
   });
 
   if (!sale) throw new AppError(404, 'Invoice / Sale not found');
-  return sale;
+
+  return {
+    ...sale,
+    subTotal: roundMoney(sale.subTotal),
+    discount: roundMoney(sale.discount),
+    totalAmount: roundMoney(sale.totalAmount),
+    paidAmount: roundMoney(sale.paidAmount),
+    dueAmount: roundMoney(sale.dueAmount),
+    items: sale.items.map((item) => {
+      const unitPrice = roundMoney(item.salePrice);
+      const purchasePrice = roundMoney(item.inventoryItem.purchasePrice);
+      return {
+        ...item,
+        productId: item.inventoryItem.product.id,
+        product: item.inventoryItem.product,
+        quantity: roundQty(item.quantity),
+        salePrice: unitPrice,
+        unitPrice,
+        unitCost: roundMoney(item.unitCost),
+        inventoryItem: {
+          ...item.inventoryItem,
+          purchasePrice,
+        },
+      };
+    }),
+    payments: sale.payments.map((payment) => ({
+      ...payment,
+      amount: roundMoney(payment.amount),
+    })),
+  };
 };
 
 const updateSale = async (id: string, payload: TCreateSaleInput) => {

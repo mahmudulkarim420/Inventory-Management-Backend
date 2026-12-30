@@ -299,7 +299,27 @@ const getPurchaseById = async (id: string) => {
   if (!purchase) {
     throw new AppError(404, 'Purchase record not found');
   }
-  return purchase;
+
+  return {
+    ...purchase,
+    totalAmount: roundMoney(purchase.totalAmount),
+    paidAmount: roundMoney(purchase.paidAmount),
+    dueAmount: roundMoney(purchase.dueAmount),
+    items: purchase.items.map((item) => {
+      const unitPrice = roundMoney(item.purchasePrice);
+      return {
+        ...item,
+        productId: item.product.id,
+        quantity: roundQty(item.quantity),
+        purchasePrice: unitPrice,
+        unitPrice,
+      };
+    }),
+    payments: purchase.payments.map((payment) => ({
+      ...payment,
+      amount: roundMoney(payment.amount),
+    })),
+  };
 };
 
 const updatePurchase = async (id: string, payload: TCreatePurchaseInput) => {
