@@ -290,6 +290,7 @@ const getPurchaseById = async (id: string) => {
           purchasePrice: true,
           createdAt: true,
           product: { select: { id: true, name: true, category: true, brand: true, unit: true } },
+          saleItems: { select: { quantity: true } },
         },
       },
       payments: { orderBy: { paymentDate: 'desc' } },
@@ -305,12 +306,19 @@ const getPurchaseById = async (id: string) => {
     totalAmount: roundMoney(purchase.totalAmount),
     paidAmount: roundMoney(purchase.paidAmount),
     dueAmount: roundMoney(purchase.dueAmount),
-    items: purchase.items.map((item) => {
+    items: purchase.items.map(({ saleItems, ...item }) => {
       const unitPrice = roundMoney(item.purchasePrice);
+      const remainingQuantity = roundQty(item.quantity);
+      const soldQuantity = roundQty(
+        saleItems.reduce((sum, si) => sum + Number(si.quantity), 0),
+      );
+      const purchasedQuantity = roundQty(remainingQuantity + soldQuantity);
       return {
         ...item,
         productId: item.product.id,
-        quantity: roundQty(item.quantity),
+        quantity: purchasedQuantity,
+        remainingQuantity,
+        soldQuantity,
         purchasePrice: unitPrice,
         unitPrice,
       };

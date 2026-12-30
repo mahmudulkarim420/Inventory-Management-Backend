@@ -306,7 +306,7 @@ const getAllSales = async (query: {
     ...(dateRange && { saleDate: dateRange }),
   };
 
-  const [data, total] = await Promise.all([
+  const [rows, total] = await Promise.all([
     prisma.sale.findMany({
       where,
       skip,
@@ -337,6 +337,32 @@ const getAllSales = async (query: {
     }),
     prisma.sale.count({ where }),
   ]);
+
+  const data = rows.map((sale) => {
+    const normalizedItems = sale.items.map((item) => {
+      const unitPrice = roundMoney(item.salePrice);
+      return {
+        ...item,
+        quantity: roundQty(item.quantity),
+        salePrice: unitPrice,
+        unitPrice,
+      };
+    });
+
+    const totalUnits = roundQty(
+      normalizedItems.reduce((sum, item) => sum + item.quantity, 0),
+    );
+
+    return {
+      ...sale,
+      subTotal: roundMoney(sale.subTotal),
+      totalAmount: roundMoney(sale.totalAmount),
+      paidAmount: roundMoney(sale.paidAmount),
+      dueAmount: roundMoney(sale.dueAmount),
+      totalUnits,
+      items: normalizedItems,
+    };
+  });
 
   return { data, meta: buildPaginationMeta(page, limit, total) };
 };
